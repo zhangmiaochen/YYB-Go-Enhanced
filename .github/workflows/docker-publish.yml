@@ -16,6 +16,7 @@ on:
   push:
     branches:
       - main
+      - develop
     tags:
       - 'v*'
     paths:
@@ -86,11 +87,13 @@ jobs:
               echo "Invalid VERSION for Docker tag: $version" >&2
               exit 2
             }
-            # Main pushes publish the VERSION tag only when no matching v$version
-            # release tag exists yet, keeping released version tags immutable.
-            tags+=("$image:$branch_tag" "$image:latest")
-            if ! git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
-              tags+=("$image:$version" "$image:v$version")
+            tags+=("$image:$branch_tag")
+            if [[ "$GITHUB_REF_NAME" == "main" ]]; then
+              # main 推送发布 latest，并在还没有对应 v$version 标签时发布版本标签。
+              tags+=("$image:latest")
+              if ! git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
+                tags+=("$image:$version" "$image:v$version")
+              fi
             fi
           fi
 

@@ -21,16 +21,16 @@ import (
 
 func stubAppstoreRegister(t *testing.T) func() []string {
 	t.Helper()
-	orig := registerAppstoreGUIDFn
+	orig := acquireAppstoreSubscriptionFn
 	var mu sync.Mutex
 	var recorded []string
-	registerAppstoreGUIDFn = func(_ context.Context, guid string, _ appstoreDialOptions) error {
+	acquireAppstoreSubscriptionFn = func(_ context.Context, guid, qimei string, _ appstoreDialOptions) (*appstoreSubscription, error) {
 		mu.Lock()
 		recorded = append(recorded, guid)
 		mu.Unlock()
-		return nil
+		return &appstoreSubscription{guid: guid, qimei36: qimei, online: true, ctx: context.Background()}, nil
 	}
-	t.Cleanup(func() { registerAppstoreGUIDFn = orig })
+	t.Cleanup(func() { acquireAppstoreSubscriptionFn = orig })
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -60,58 +60,66 @@ func TestAppstoreDeviceNormalizationAndResolve(t *testing.T) {
 		t.Fatalf("expected empty for invalid qimei, got %q", q)
 	}
 
-	registered := stubAppstoreRegister(t)
-
-	// 1. 新账号每次分配独立 UUIDv4 并登记一次
-	dev1, err := resolveAppstoreDevice(context.Background(), "", "", appstoreDialOptions{}, true, false)
+	// 1. 未绑定设备生成独立 UUIDv4 与 36 位 qimei36
+	dev1, err := resolveAppstoreDevice(context.Background(), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev2, err := resolveAppstoreDevice(context.Background(), "", "", appstoreDialOptions{}, true, false)
+	dev2, err := resolveAppstoreDevice(context.Background(), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !hex32RE.MatchString(dev1.GUID) || !hex32RE.MatchString(dev2.GUID) || dev1.GUID == dev2.GUID {
 		t.Fatalf("expected distinct 32-hex guids, got %+v and %+v", dev1, dev2)
 	}
+	if !hex36RE.MatchString(dev1.Qimei36) || dev1.Qimei36 == dev2.Qimei36 {
+		t.Fatalf("expected distinct 36-hex qimei36, got %+v and %+v", dev1, dev2)
+	}
 
-	// 2. 已绑定设备（不需要重新登记时）直接复用不触发登记请求
-	reusedNoPing, err := resolveAppstoreDevice(context.Background(), validGUID, validQimei, appstoreDialOptions{}, false, false)
+	// 2. 已绑定设备复用原 guid 与原 qimei36
+	reused, err := resolveAppstoreDevice(context.Background(), validGUID, validQimei)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reusedNoPing.GUID != validGUID || reusedNoPing.Qimei36 != validQimei {
-		t.Fatalf("reusedNoPing = %+v", reusedNoPing)
-	}
-	if got := registered(); len(got) != 2 {
-		t.Fatalf("registered count = %d, want 2", len(got))
+	if reused.GUID != validGUID || reused.Qimei36 != validQimei {
+		t.Fatalf("reused = %+v", reused)
 	}
 
-	// 3. 已绑定设备（需要重登续期时）沿用原 guid 补发一次登记
-	reusedWithPing, err := resolveAppstoreDevice(context.Background(), validGUID, validQimei, appstoreDialOptions{}, true, false)
+	// 3. 已绑定设备但缺少 qimei36 时补生成一个合法值
+	reusedNoQimei, err := resolveAppstoreDevice(context.Background(), validGUID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reusedWithPing.GUID != validGUID {
-		t.Fatalf("reusedWithPing = %+v, want %s", reusedWithPing, validGUID)
-	}
-	got := registered()
-	if len(got) != 3 || got[2] != validGUID {
-		t.Fatalf("registered = %v, want 3rd entry %s", got, validGUID)
+	if reusedNoQimei.GUID != validGUID || !hex36RE.MatchString(reusedNoQimei.Qimei36) {
+		t.Fatalf("reusedNoQimei = %+v", reusedNoQimei)
 	}
 
 	// 4. 非法绑定 guid 直接报错
-	if _, err := resolveAppstoreDevice(context.Background(), "not-hex", "", appstoreDialOptions{}, true, false); err == nil {
+	if _, err := resolveAppstoreDevice(context.Background(), "not-hex", ""); err == nil {
 		t.Fatal("expected error for malformed bound guid")
 	}
 }
 
 type recordedRegisterFrame struct {
-	GUID string  `json:"guid"`
-	Type float64 `json:"type"`
+	GUID    string  `json:"guid"`
+	Type    float64 `json:"type"`
+	Qimei36 string  `json:"qimei36"`
 }
 
-func startMockSubscribeWSServer(t *testing.T) (addr string, clientTLS *tls.Config, frames func() []recordedRegisterFrame) {
+type mockSubscribeServer struct {
+	addr      string
+	tlsConfig *tls.Config
+	ln        net.Listener
+
+	mu          sync.Mutex
+	frames      []recordedRegisterFrame
+	active      map[string]int
+	activeTotal int
+	accepted    int
+	conns       map[net.Conn]struct{}
+}
+
+func startMockSubscribeServer(t *testing.T) *mockSubscribeServer {
 	t.Helper()
 	seed := httptest.NewTLSServer(http.NotFoundHandler())
 	cert := seed.Certificate()
@@ -120,7 +128,7 @@ func startMockSubscribeWSServer(t *testing.T) (addr string, clientTLS *tls.Confi
 
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
-	clientTLS = &tls.Config{
+	clientTLS := &tls.Config{
 		RootCAs:    pool,
 		MinVersion: tls.VersionTLS12,
 	}
@@ -132,102 +140,314 @@ func startMockSubscribeWSServer(t *testing.T) (addr string, clientTLS *tls.Confi
 	if err != nil {
 		t.Fatalf("tls.Listen() error = %v", err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
+	srv := &mockSubscribeServer{
+		addr:      ln.Addr().String(),
+		tlsConfig: clientTLS,
+		ln:        ln,
+		active:    map[string]int{},
+		conns:     map[net.Conn]struct{}{},
+	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+		srv.dropAll()
+	})
+	go srv.serve()
+	return srv
+}
 
-	var mu sync.Mutex
-	var got []recordedRegisterFrame
-
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-				br := bufio.NewReader(c)
-				req, err := http.ReadRequest(br)
-				if err != nil {
-					return
-				}
-				if req.URL.Path != "/pcyyb/subscribe" {
-					_, _ = io.WriteString(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-					return
-				}
-				key := req.Header.Get("Sec-WebSocket-Key")
-				if key == "" {
-					_, _ = io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
-					return
-				}
-				sum := sha1.Sum([]byte(key + websocketGUID))
-				accept := base64.StdEncoding.EncodeToString(sum[:])
-				resp := "HTTP/1.1 101 Switching Protocols\r\n" +
-					"Upgrade: websocket\r\n" +
-					"Connection: Upgrade\r\n" +
-					"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
-				if _, err := io.WriteString(c, resp); err != nil {
-					return
-				}
-				payload, err := readMaskedWSFrame(br)
-				if err != nil {
-					return
-				}
-				var msg recordedRegisterFrame
-				if err := json.Unmarshal(payload, &msg); err != nil {
-					return
-				}
-				mu.Lock()
-				got = append(got, msg)
-				mu.Unlock()
-			}(conn)
+func (s *mockSubscribeServer) serve() {
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
 		}
-	}()
-
-	return ln.Addr().String(), clientTLS, func() []recordedRegisterFrame {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]recordedRegisterFrame(nil), got...)
+		s.mu.Lock()
+		s.accepted++
+		s.conns[conn] = struct{}{}
+		s.mu.Unlock()
+		go s.handle(conn)
 	}
 }
 
-func readMaskedWSFrame(r io.Reader) ([]byte, error) {
+func (s *mockSubscribeServer) handle(conn net.Conn) {
+	defer func() {
+		_ = conn.Close()
+		s.mu.Lock()
+		delete(s.conns, conn)
+		s.mu.Unlock()
+	}()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReader(conn)
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		return
+	}
+	if req.URL.Path != "/pcyyb/subscribe" {
+		_, _ = io.WriteString(conn, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
+	key := req.Header.Get("Sec-WebSocket-Key")
+	if key == "" {
+		_, _ = io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
+	sum := sha1.Sum([]byte(key + websocketGUID))
+	accept := base64.StdEncoding.EncodeToString(sum[:])
+	resp := "HTTP/1.1 101 Switching Protocols\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
+	if _, err := io.WriteString(conn, resp); err != nil {
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+
+	registeredGUID := ""
+	defer func() {
+		if registeredGUID != "" {
+			s.mu.Lock()
+			if s.active[registeredGUID] > 0 {
+				s.active[registeredGUID]--
+			}
+			s.activeTotal--
+			s.mu.Unlock()
+		}
+	}()
+
+	for {
+		op, payload, err := readClientWSFrame(br)
+		if err != nil {
+			return
+		}
+		switch op {
+		case wsOpText:
+			var msg recordedRegisterFrame
+			if json.Unmarshal(payload, &msg) != nil {
+				return
+			}
+			s.mu.Lock()
+			s.frames = append(s.frames, msg)
+			if registeredGUID == "" {
+				registeredGUID = msg.GUID
+				s.active[msg.GUID]++
+				s.activeTotal++
+			}
+			s.mu.Unlock()
+			if err := writeServerWSFrame(conn, wsOpText, []byte(`{"Ret":0,"Msg":"ok"}`)); err != nil {
+				return
+			}
+		case wsOpPing:
+			if err := writeServerWSFrame(conn, wsOpPong, payload); err != nil {
+				return
+			}
+		case wsOpPong:
+		case wsOpClose:
+			return
+		}
+	}
+}
+
+func (s *mockSubscribeServer) framesSnapshot() []recordedRegisterFrame {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]recordedRegisterFrame(nil), s.frames...)
+}
+
+func (s *mockSubscribeServer) isActive(guid string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active[guid] > 0
+}
+
+func (s *mockSubscribeServer) activeConnections() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeTotal
+}
+
+func (s *mockSubscribeServer) acceptedConnections() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accepted
+}
+
+func (s *mockSubscribeServer) dropAll() {
+	s.mu.Lock()
+	conns := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func readClientWSFrame(r io.Reader) (byte, []byte, error) {
 	var header [2]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
+	opcode := header[0] & 0x0f
 	masked := header[1]&0x80 != 0
 	length := int64(header[1] & 0x7f)
 	switch length {
 	case 126:
 		var ext [2]byte
 		if _, err := io.ReadFull(r, ext[:]); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		length = int64(binary.BigEndian.Uint16(ext[:]))
 	case 127:
 		var ext [8]byte
 		if _, err := io.ReadFull(r, ext[:]); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		length = int64(binary.BigEndian.Uint64(ext[:]))
 	}
 	var mask [4]byte
 	if masked {
 		if _, err := io.ReadFull(r, mask[:]); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 	}
 	payload := make([]byte, length)
 	if _, err := io.ReadFull(r, payload); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if masked {
 		for i := range payload {
 			payload[i] ^= mask[i%4]
 		}
 	}
-	return payload, nil
+	return opcode, payload, nil
+}
+
+func writeServerWSFrame(w io.Writer, opcode byte, payload []byte) error {
+	frame := []byte{0x80 | opcode}
+	n := len(payload)
+	switch {
+	case n <= 125:
+		frame = append(frame, byte(n))
+	case n <= 0xffff:
+		frame = append(frame, 126, byte(n>>8), byte(n))
+	default:
+		frame = append(frame, 127)
+		var ext [8]byte
+		binary.BigEndian.PutUint64(ext[:], uint64(n))
+		frame = append(frame, ext[:]...)
+	}
+	frame = append(frame, payload...)
+	_, err := w.Write(frame)
+	return err
+}
+
+func useMockSubscribeServer(t *testing.T, srv *mockSubscribeServer) {
+	t.Helper()
+	origURL := appstoreSubscribeURLVar
+	origTLS := appstoreSubscribeTLSConfig
+	appstoreSubscribeURLVar = "wss://" + srv.addr + "/pcyyb/subscribe"
+	appstoreSubscribeTLSConfig = srv.tlsConfig
+	t.Cleanup(func() {
+		appstoreSubscribeURLVar = origURL
+		appstoreSubscribeTLSConfig = origTLS
+	})
+}
+
+func clearProxyEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+}
+
+func waitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s (timeout %s)", msg, timeout)
+}
+
+func TestAppstoreSubscriptionStaysOnlineUntilReleased(t *testing.T) {
+	srv := startMockSubscribeServer(t)
+	useMockSubscribeServer(t, srv)
+	clearProxyEnv(t)
+	const guid = "3fe3a92a0f5c32debd8dc2f8df1c2192"
+	const qimei = "40c13e04ccc4ffd286e095a9300015718618"
+
+	sub, err := acquireAppstoreSubscription(context.Background(), guid, qimei, appstoreDialOptions{Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatalf("acquireAppstoreSubscription() error = %v", err)
+	}
+	if !sub.Online() {
+		t.Fatal("subscription should be online after ack")
+	}
+	frames := srv.framesSnapshot()
+	if len(frames) != 1 || frames[0].GUID != guid || frames[0].Type != 1 || frames[0].Qimei36 != qimei {
+		t.Fatalf("subscribe frames = %+v, want guid/type=1/qimei36", frames)
+	}
+	if !srv.isActive(guid) || srv.activeConnections() != 1 {
+		t.Fatalf("server should hold exactly one active connection for guid, active=%d", srv.activeConnections())
+	}
+
+	// 长连接在持有期间必须一直在线（回调依赖它放行）。
+	time.Sleep(300 * time.Millisecond)
+	if !sub.Online() || !srv.isActive(guid) {
+		t.Fatal("subscription dropped while still held")
+	}
+
+	// 同一 guid 再次获取应复用同一条连接。
+	sub2, err := acquireAppstoreSubscription(context.Background(), guid, qimei, appstoreDialOptions{Timeout: 3 * time.Second})
+	if err != nil || sub2 != sub {
+		t.Fatalf("expected reused subscription, err=%v", err)
+	}
+	if srv.acceptedConnections() != 1 {
+		t.Fatalf("accepted connections = %d, want 1", srv.acceptedConnections())
+	}
+
+	// 释放引用归零后，宽限期结束连接关闭。
+	sub.Release()
+	sub2.Release()
+	waitFor(t, 3*time.Second, func() bool { return srv.activeConnections() == 0 && !sub.Online() }, "subscription connection should close after release")
+}
+
+func TestAppstoreSubscriptionReconnectsAfterDrop(t *testing.T) {
+	srv := startMockSubscribeServer(t)
+	useMockSubscribeServer(t, srv)
+	clearProxyEnv(t)
+	const guid = "4fe3a92a0f5c32debd8dc2f8df1c2192"
+	const qimei = "50c13e04ccc4ffd286e095a9300015718618"
+
+	sub, err := acquireAppstoreSubscription(context.Background(), guid, qimei, appstoreDialOptions{Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatalf("acquireAppstoreSubscription() error = %v", err)
+	}
+	defer sub.Release()
+
+	// 服务端强制断开，客户端应自动重连并重新发送订阅帧。
+	srv.dropAll()
+	waitFor(t, 3*time.Second, func() bool {
+		return sub.Online() && srv.isActive(guid) && len(srv.framesSnapshot()) >= 2
+	}, "subscription should reconnect after server drop")
+
+	frames := srv.framesSnapshot()
+	if len(frames) < 2 || frames[len(frames)-1].GUID != guid || frames[len(frames)-1].Type != 1 || frames[len(frames)-1].Qimei36 != qimei {
+		t.Fatalf("reconnect frames = %+v", frames)
+	}
+}
+
+func TestAppstoreSubscriptionRejectsBadRequest(t *testing.T) {
+	srv := startMockSubscribeServer(t)
+	useMockSubscribeServer(t, srv)
+	clearProxyEnv(t)
+	if _, err := acquireAppstoreSubscription(context.Background(), "bad-guid", "short", appstoreDialOptions{Timeout: time.Second}); err == nil {
+		t.Fatal("expected malformed guid to be rejected")
+	}
 }
 
 func startMockHTTPConnectProxy(t *testing.T, wantUser, wantPass string) (addr string, calls func() int) {
@@ -442,109 +662,86 @@ func pipeBoth(c net.Conn, clientReader io.Reader, upstream net.Conn) {
 	wg.Wait()
 }
 
-func useMockSubscribeServer(t *testing.T, addr string, tlsCfg *tls.Config) {
-	t.Helper()
-	origURL := appstoreSubscribeURLVar
-	origTLS := appstoreSubscribeTLSConfig
-	appstoreSubscribeURLVar = "wss://" + addr + "/pcyyb/subscribe"
-	appstoreSubscribeTLSConfig = tlsCfg
-	t.Cleanup(func() {
-		appstoreSubscribeURLVar = origURL
-		appstoreSubscribeTLSConfig = origTLS
-	})
-}
+func TestAppstoreSubscriptionViaDirectAndAuthenticatedProxies(t *testing.T) {
+	srv := startMockSubscribeServer(t)
+	useMockSubscribeServer(t, srv)
+	clearProxyEnv(t)
 
-func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
-	wsAddr, tlsCfg, frames := startMockSubscribeWSServer(t)
-	useMockSubscribeServer(t, wsAddr, tlsCfg)
-
-	t.Setenv("HTTPS_PROXY", "")
-	t.Setenv("https_proxy", "")
-	t.Setenv("ALL_PROXY", "")
-	t.Setenv("all_proxy", "")
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
-
-	// 1. 直连生成并登记
-	devDirect, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 3 * time.Second})
-	if err != nil {
-		t.Fatalf("direct register error = %v", err)
+	acquireOnce := func(guid string, opts appstoreDialOptions) {
+		t.Helper()
+		if opts.Timeout <= 0 {
+			opts.Timeout = 3 * time.Second
+		}
+		sub, err := acquireAppstoreSubscription(context.Background(), guid, "", opts)
+		if err != nil {
+			t.Fatalf("acquire %s error = %v", guid, err)
+		}
+		defer sub.Release()
 	}
-	if !hex32RE.MatchString(devDirect.GUID) {
-		t.Fatalf("direct device = %+v", devDirect)
+
+	const (
+		guidDirect = "11111111111111111111111111111111"
+		guidHTTP   = "22222222222222222222222222222222"
+		guidSOCKS  = "33333333333333333333333333333333"
+		guidEnvH   = "44444444444444444444444444444444"
+		guidNoPrx  = "55555555555555555555555555555555"
+		guidEnvAll = "66666666666666666666666666666666"
+	)
+
+	// 1. 直连
+	acquireOnce(guidDirect, appstoreDialOptions{})
+	if !srv.isActive(guidDirect) {
+		t.Fatal("direct subscription not active")
 	}
 
 	// 2. 账号显式带鉴权 HTTP CONNECT 代理
 	httpProxyAddr, httpProxyCalls := startMockHTTPConnectProxy(t, "alice", "s3cr3t")
-	devHTTP, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{
-		ProxyValue: "http-connect://alice:s3cr3t@" + httpProxyAddr,
-		Timeout:    3 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("authenticated http-connect register error = %v", err)
-	}
-	if httpProxyCalls() != 1 || !hex32RE.MatchString(devHTTP.GUID) {
-		t.Fatalf("http-connect proxy calls=%d dev=%+v", httpProxyCalls(), devHTTP)
+	acquireOnce(guidHTTP, appstoreDialOptions{ProxyValue: "http-connect://alice:s3cr3t@" + httpProxyAddr})
+	if httpProxyCalls() != 1 || !srv.isActive(guidHTTP) {
+		t.Fatalf("http-connect proxy calls=%d active=%v", httpProxyCalls(), srv.isActive(guidHTTP))
 	}
 
 	// 3. 账号显式带鉴权 SOCKS5 代理
 	socksAddr, socksCalls := startMockSOCKS5Proxy(t, "bob", "pw123")
-	devSOCKS, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{
-		ProxyValue: "socks5://bob:pw123@" + socksAddr,
-		Timeout:    3 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("authenticated socks5 register error = %v", err)
-	}
-	if socksCalls() != 1 || !hex32RE.MatchString(devSOCKS.GUID) {
-		t.Fatalf("socks5 proxy calls=%d dev=%+v", socksCalls(), devSOCKS)
+	acquireOnce(guidSOCKS, appstoreDialOptions{ProxyValue: "socks5://bob:pw123@" + socksAddr})
+	if socksCalls() != 1 || !srv.isActive(guidSOCKS) {
+		t.Fatalf("socks5 proxy calls=%d active=%v", socksCalls(), srv.isActive(guidSOCKS))
 	}
 
 	// 4. 进程环境变量 HTTPS_PROXY 与 ALL_PROXY=socks5h://
 	t.Setenv("HTTPS_PROXY", "http://alice:s3cr3t@"+httpProxyAddr)
-	if _, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 3 * time.Second}); err != nil {
-		t.Fatalf("env HTTPS_PROXY register error = %v", err)
-	}
-	if httpProxyCalls() != 2 {
+	acquireOnce(guidEnvH, appstoreDialOptions{})
+	if httpProxyCalls() != 2 || !srv.isActive(guidEnvH) {
 		t.Fatalf("expected env HTTPS_PROXY to use proxy (calls=%d)", httpProxyCalls())
 	}
 
 	// 5. NO_PROXY 命中时跳过环境变量代理直连
 	t.Setenv("NO_PROXY", "127.0.0.1")
-	if _, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 3 * time.Second}); err != nil {
-		t.Fatalf("NO_PROXY bypass register error = %v", err)
-	}
-	if httpProxyCalls() != 2 {
+	acquireOnce(guidNoPrx, appstoreDialOptions{})
+	if httpProxyCalls() != 2 || !srv.isActive(guidNoPrx) {
 		t.Fatalf("expected NO_PROXY to skip proxy, got calls=%d", httpProxyCalls())
 	}
 
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("NO_PROXY", "")
 	t.Setenv("ALL_PROXY", "socks5h://bob:pw123@"+socksAddr)
-	if _, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 3 * time.Second}); err != nil {
-		t.Fatalf("env ALL_PROXY socks5h register error = %v", err)
-	}
-	if socksCalls() != 2 {
-		t.Fatalf("expected env ALL_PROXY socks5h to use proxy (calls=%d)", socksCalls())
+	acquireOnce(guidEnvAll, appstoreDialOptions{})
+	if socksCalls() != 2 || !srv.isActive(guidEnvAll) {
+		t.Fatalf("expected env ALL_PROXY socks5h to use proxy, calls=%d", socksCalls())
 	}
 
-	var gotFrames []recordedRegisterFrame
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		gotFrames = frames()
-		if len(gotFrames) >= 6 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	frames := srv.framesSnapshot()
+	if len(frames) != 6 {
+		t.Fatalf("recorded frame count = %d, want 6", len(frames))
 	}
-	if len(gotFrames) != 6 {
-		t.Fatalf("recorded frame count = %d, want 6", len(gotFrames))
-	}
-	for i, f := range gotFrames {
-		if !hex32RE.MatchString(f.GUID) || f.Type != 2 {
-			t.Fatalf("frame[%d] = %+v, want valid guid and type=2", i, f)
+	for i, f := range frames {
+		if !hex32RE.MatchString(f.GUID) || f.Type != 1 || !hex36RE.MatchString(f.Qimei36) {
+			t.Fatalf("frame[%d] = %+v, want valid guid, type=1, 36-hex qimei36", i, f)
 		}
 	}
+
+	// 释放后所有连接最终关闭
+	waitFor(t, 4*time.Second, func() bool { return srv.activeConnections() == 0 }, "all subscriptions should close after release")
 }
 
 func TestNormalizeEnvSubscribeProxyAndNoProxy(t *testing.T) {

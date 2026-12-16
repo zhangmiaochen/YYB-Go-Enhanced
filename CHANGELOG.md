@@ -2,6 +2,16 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
+## 未发布（fork） - 2026-12-16
+
+- 修复应用宝（`appstore`）扫码与电脑微信快捷登录仍返回 `HTTP 403` 的问题（上游 #199/#202 未覆盖的 subscribe 长连接校验）：
+  - 实测 `pcyyb_oauth` 回调会校验 `guid` 对应的 `wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe` 连接是否仍在线：连接一断（约 50ms 内）回调立刻变回 403；
+  - v0.3.22 只在登记时发送 `{"guid","type":2}` 后立即断开，无法通过新校验；改为发送官方客户端订阅帧 `{"guid":"<32位hex>","type":1,"qimei36":"<36位hex>"}`，等待 `{"Ret":0,"Msg":"ok"}` 确认后保持长连接；
+  - 新增按 `guid` 复用的订阅长连接池（`internal/qr/appstore_subscribe.go`）：扫码会话生成二维码前建立连接、快捷登录准备阶段持有、回调换票全程在线；服务端断开或网络抖动时自动重连并重发订阅帧（100ms 起指数退避，上限 2s），连接空闲 20s 发送 WebSocket ping 保活；
+  - 订阅连接沿用账号代理链路（HTTP CONNECT / SOCKS5 鉴权、`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`），二维码会话取消/过期/确认完成后、快捷登录会话过期或确认完成后释放连接；
+  - `qimei36` 在设备解析时生成并随订阅帧、回调 Cookie 与持久化凭据保持一致。
+- fork 维护配置：新增 GitFlow 分支约定、多架构 Docker 自动构建（`linux/amd64` + `linux/arm64`，推送 `main`/`develop`/标签触发）、`docs/fork-maintenance.md` 与 `scripts/sync-upstream.sh`，用于持续合并上游 525815266/YYB-Go-Enhanced 的新功能。
+
 ## v0.3.22 - 2026-12-14
 
 - 修复应用宝（`appstore`）渠道微信扫码与电脑微信快捷登录返回 `HTTP 403` 的问题（#199）：
