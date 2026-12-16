@@ -1988,24 +1988,34 @@ func (a *App) dropQRSession(id string) {
 	}
 	delete(a.qrSessions, id)
 	a.mu.Unlock()
+	if login != nil && login.Session != nil {
+		login.Session.Close()
+	}
 	_ = os.Remove(a.resources.qrPath(id))
 }
 
 func (a *App) pruneQR() {
 	a.mu.Lock()
 	var drop []string
+	var dropped []*qrLoginSession
 	for sid, sess := range a.qrSessions {
 		if sess.Session.Age() > a.cfg.QRSessionTTL {
 			sess.mu.Lock()
 			sess.cancelled = true
 			sess.mu.Unlock()
 			drop = append(drop, sid)
+			dropped = append(dropped, sess)
 		}
 	}
 	for _, sid := range drop {
 		delete(a.qrSessions, sid)
 	}
 	a.mu.Unlock()
+	for _, sess := range dropped {
+		if sess != nil && sess.Session != nil {
+			sess.Session.Close()
+		}
+	}
 	for _, sid := range drop {
 		_ = os.Remove(a.resources.qrPath(sid))
 	}
