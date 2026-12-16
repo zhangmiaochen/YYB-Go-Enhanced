@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ${YYB_IMAGE:-ghcr.io/525815266/yyb-go-enhanced:latest}
+    image: ${YYB_IMAGE:-ghcr.io/zhangmiaochen/yyb-go-enhanced:latest}
     container_name: yyb-go
     restart: unless-stopped
     command:
