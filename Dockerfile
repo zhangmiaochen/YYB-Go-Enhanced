@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1
+# 多架构构建：docker buildx build --platform linux/amd64,linux/arm64 .
+# 构建阶段固定在 BUILDPLATFORM，按 TARGETOS/TARGETARCH 交叉编译，运行阶段使用对应架构的 alpine。
 FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS build
 
 ARG VERSION=0.3.22
