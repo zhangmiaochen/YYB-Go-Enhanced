@@ -27,14 +27,6 @@ type quickLoginSession struct {
 	Client        *qr.Client
 	ProxySpec     proxysource.Spec
 	ProxyIn       accountProxyIn
-	release       func()
-}
-
-// Release 释放会话持有的应用宝设备订阅连接；可重复调用。
-func (s quickLoginSession) Release() {
-	if s.release != nil {
-		s.release()
-	}
 }
 
 func (a *App) handleQuickLoginRoot(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +83,6 @@ func (a *App) handleQuickLoginRoot(w http.ResponseWriter, r *http.Request) {
 	params := authorize.Query()
 	sessionID, err := randomSessionID()
 	if err != nil {
-		prepared.Release()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -105,7 +96,6 @@ func (a *App) handleQuickLoginRoot(w http.ResponseWriter, r *http.Request) {
 		Client:        client,
 		ProxySpec:     proxySpec,
 		ProxyIn:       normalizedBody,
-		release:       prepared.Release,
 	}
 	a.mu.Unlock()
 
@@ -165,8 +155,6 @@ func (a *App) handleQuickLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "quick login session expired or not found")
 		return
 	}
-	// 订阅长连接要覆盖整个回调换票过程，确认结束（无论成败）后再释放。
-	defer session.Release()
 
 	client := a.qr
 	var result protocol.LoginBufferResult
@@ -278,31 +266,21 @@ func randomSessionID() (string, error) {
 
 func (a *App) takeQuickSession(sessionID string) (quickLoginSession, bool) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	session, ok := a.quickSessions[sessionID]
 	if !ok {
-		a.mu.Unlock()
 		return quickLoginSession{}, false
 	}
 	delete(a.quickSessions, sessionID)
-	a.mu.Unlock()
-	if time.Since(session.CreatedAt) > a.cfg.QRSessionTTL {
-		session.Release()
-		return quickLoginSession{}, false
-	}
-	return session, true
+	return session, time.Since(session.CreatedAt) <= a.cfg.QRSessionTTL
 }
 
 func (a *App) pruneQuickSessions() {
 	a.mu.Lock()
-	var expired []quickLoginSession
+	defer a.mu.Unlock()
 	for sessionID, session := range a.quickSessions {
 		if time.Since(session.CreatedAt) > a.cfg.QRSessionTTL {
 			delete(a.quickSessions, sessionID)
-			expired = append(expired, session)
 		}
-	}
-	a.mu.Unlock()
-	for _, session := range expired {
-		session.Release()
 	}
 }
