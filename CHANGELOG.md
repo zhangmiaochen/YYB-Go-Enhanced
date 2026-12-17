@@ -2,7 +2,27 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
-## v0.3.23 - 2026-12-16（fork 修复版）
+## v0.3.24 - 2026-12-17（同步上游 v0.3.23）
+
+- 合并上游 [525815266/YYB-Go-Enhanced](https://github.com/525815266/YYB-Go-Enhanced) `v0.3.23` 全部更新：
+  - 增强应用宝（`appstore`）与腾讯手游助手（`gameassist`）渠道登录稳定性与设备心跳保活：
+    - 完善应用宝与手游助手订阅通道的设备登记、周期心跳与设备属性上报机制（默认 300s 心跳周期、15s 响应超时，支持自动重连、代理切换刷新、服务重启恢复与淘汰清理），新增可选环境变量 `YYB_APPSTORE_PING_INTERVAL`、`YYB_APPSTORE_PING_TIMEOUT`、`YYB_APPSTORE_QIMEI36`；
+    - 统一应用宝扫码会话、启动恢复与回调阶段的设备标识，修复登录与回调校验失败问题；
+    - 修复手游助手扫码授权回调异常及失败后的无效重试问题，持久化绑定 `device_guid`/`device_qimei36` 并在账号更新重扫时复用；
+    - 修复手游助手凭据保活刷新计划判定，非轮换确认结果不再推迟到期刷新与误记续期日志。
+  - 增强公众号 H5 网页授权取码与脚本兼容能力：
+    - `/wx/h5code`、`/wxapp/getH5Code`、`/wx/oauth` 自动模式新增 A8Key 授权回退路径，支持 `snsapi_userinfo` 网页确认授权与 `snsapi_base` 静默授权，复用账号稳定设备身份并支持多渠道编队失败转移；
+    - 新增 `POST /wxapp/OAuthAuthorize` 与协议令牌保护的 `GET/POST /wxapp/accounts` 兼容接口，便于现有 H5 脚本平滑接入。
+  - 优化控制台卡片、扫码跳转与运行时参数界面：
+    - 应用宝与手游助手账号卡片（含多渠道展开成员）紧凑新增「心跳周期」进度条与每秒倒计时刷新，不增加卡片高度；
+    - 修复账号已存在未消费更新链接时点击「多渠道扫码」停留在添加页且无提示的问题；
+    - 个人设置页「运行参数」新增订阅心跳周期、响应超时配置与在线订阅状态展示，补齐渠道选项说明。
+- Fork 维护说明：
+  - 应用宝扫码 403 的订阅长连接修复已切换为上游 v0.3.23 的官方实现（应用宝 + 手游助手双通道、常驻订阅守护、周期心跳、重启恢复与真实网关联调测试），替代 fork 之前独立的会话级订阅实现；
+  - fork 自有配置保持不变：多架构 Docker 自动构建（`ghcr.io/zhangmiaochen/yyb-go-enhanced`）、GitFlow、`compose.yaml` 默认镜像、`README.md`、`docs/fork-maintenance.md`、`scripts/sync-upstream.sh`。
+
+## v0.3.23 - 2026-12-16（fork 修复版，历史）
+
 
 - 修复应用宝（`appstore`）扫码与电脑微信快捷登录仍返回 `HTTP 403` 的问题（上游 #199/#202 未覆盖的 subscribe 长连接校验）：
   - 实测 `pcyyb_oauth` 回调会校验 `guid` 对应的 `wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe` 连接是否仍在线：连接一断（约 50ms 内）回调立刻变回 403；
