@@ -1,11 +1,8 @@
 package qr
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"image"
-	"image/png"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -72,9 +69,8 @@ func TestAppstoreOAuthSessionState(t *testing.T) {
 		}
 		previous = state
 	}
-	// OAuthURL 只生成 state/guid，不再发一次性登记 ping；订阅连接由会话持有。
-	if got := registered(); len(got) != 0 {
-		t.Fatalf("OAuthURL should not open subscriptions, got %d", len(got))
+	if len(registered()) != 2 {
+		t.Fatalf("registered count = %d, want 2", len(registered()))
 	}
 }
 
@@ -199,8 +195,12 @@ func TestAppstoreCallbackSendsClientIdentityHeadersAndCookies(t *testing.T) {
 			switch r.URL.Path {
 			case "/pc_yyb/pcyyb_oauth":
 				qimei := assertCallbackIdentityHeaders(t, r, state)
-				if seenGUIDs[state] || seenQimeis[qimei] {
-					t.Fatalf("expected distinct dynamic identity per session: guid=%s qimei=%s", state, qimei)
+				// guid 每会话独立，qimei36 要求非空。
+				if seenGUIDs[state] {
+					t.Fatalf("expected distinct guid per session: guid=%s", state)
+				}
+				if qimei == "" {
+					t.Fatalf("expected non-empty qimei36 cookie")
 				}
 				seenGUIDs[state] = true
 				seenQimeis[qimei] = true
@@ -323,107 +323,7 @@ func TestQuickAppstoreLoginSendsRequiredCallbackHeaders(t *testing.T) {
 	if gotState != bound || gotGUIDCookie != bound || resBound.Credentials.DeviceGUID != bound {
 		t.Fatalf("bound device not reused: state=%q cookie=%q creds=%q", gotState, gotGUIDCookie, resBound.Credentials.DeviceGUID)
 	}
-	// 每次换票都会确保该 guid 的订阅连接在线：未绑定新建设备 + 绑定设备复用各一次。
-	if got := registered(); len(got) != 2 || got[1] != bound {
-		t.Fatalf("expected subscription for new guid and bound guid %s, got %v", bound, got)
+	if len(registered()) != 1 {
+		t.Fatalf("expected registration only for unbound quick login, got %d", len(registered()))
 	}
-}
-
-// 应用宝回调只有在 guid 对应的 wss subscribe 连接在线时才会放行。
-// 这里模拟回调网关：连接不在线返回 403，在线返回登录 Cookie，验证扫码会话
-// 从生成二维码到回调换票全程保持订阅在线。
-func TestAppstoreSessionKeepsSubscriptionOnlineThroughCallback(t *testing.T) {
-	srv := startMockSubscribeServer(t)
-	useMockSubscribeServer(t, srv)
-	clearProxyEnv(t)
-
-	var (
-		callbackGUID, callbackQimei string
-		wsActiveAtCallback          bool
-	)
-	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		switch {
-		case strings.HasSuffix(r.URL.Host, "open.weixin.qq.com") && r.URL.Path == "/connect/qrconnect":
-			return &http.Response{
-				Request: r, StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": {"text/html"}},
-				Body:   io.NopCloser(strings.NewReader(`<img src="/connect/qrcode/testuuid123">`)),
-			}, nil
-		case strings.HasSuffix(r.URL.Host, "open.weixin.qq.com") && strings.HasPrefix(r.URL.Path, "/connect/qrcode/"):
-			var buf bytes.Buffer
-			if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
-				t.Fatal(err)
-			}
-			return &http.Response{
-				Request: r, StatusCode: http.StatusOK,
-				Header: http.Header{"Content-Type": {"image/png"}},
-				Body:   io.NopCloser(&buf),
-			}, nil
-		case r.URL.Host == "yybadaccess.3g.qq.com" && r.URL.Path == "/pc_yyb/pcyyb_oauth":
-			callbackGUID = r.URL.Query().Get("state")
-			if ck, err := r.Cookie("qimei36"); err == nil {
-				callbackQimei = ck.Value
-			}
-			wsActiveAtCallback = srv.isActive(callbackGUID)
-			if !wsActiveAtCallback {
-				return &http.Response{Request: r, StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
-			}
-			return &http.Response{
-				Request: r, StatusCode: http.StatusOK,
-				Header: http.Header{"Set-Cookie": {"openid=sub-openid; Path=/", "accesstoken=sub-token; Path=/"}},
-				Body:   http.NoBody,
-			}, nil
-		case strings.Contains(r.URL.Path, "login_buffer"):
-			return &http.Response{
-				Request: r, StatusCode: http.StatusOK,
-				Body: io.NopCloser(strings.NewReader(`{"code":0,"ext_info":{"list_s":{"login_buffer":{"value":["sub-ticket"]}}}}`)),
-			}, nil
-		default:
-			t.Fatalf("unexpected request %s %s", r.Method, r.URL.String())
-			return nil, nil
-		}
-	})
-	c := &Client{
-		timeout:      time.Second,
-		transport:    rt,
-		loginBuffers: protocol.NewLoginBufferClientWithHTTPClient(&http.Client{Transport: rt}, time.Second),
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	img, err := c.GetQRCodeImageForProduct(ctx, "appstore")
-	if err != nil {
-		t.Fatalf("GetQRCodeImageForProduct() error = %v", err)
-	}
-	sess := img.Session
-	if !srv.isActive(sess.State) {
-		t.Fatal("subscription must be online as soon as the QR session exists")
-	}
-	frames := srv.framesSnapshot()
-	if len(frames) != 1 || frames[0].GUID != sess.State || frames[0].Type != 1 || frames[0].Qimei36 != sess.Qimei36 {
-		t.Fatalf("subscribe frame = %+v, want guid=%s type=1 qimei36=%s", frames, sess.State, sess.Qimei36)
-	}
-
-	// 模拟用户扫码授权后回调换票。
-	sess.AuthorizeCode = "scan-code"
-	result, err := c.GetLoginBuffer(ctx, sess)
-	if err != nil {
-		t.Fatalf("GetLoginBuffer() error = %v", err)
-	}
-	if !wsActiveAtCallback {
-		t.Fatal("pcyyb_oauth callback was sent while subscription was offline")
-	}
-	if callbackGUID != sess.State || callbackQimei != sess.Qimei36 {
-		t.Fatalf("callback state/qimei = %s/%s, want %s/%s", callbackGUID, callbackQimei, sess.State, sess.Qimei36)
-	}
-	if result.LoginBuffer != "sub-ticket" || result.Credentials.DeviceGUID != sess.State || result.Credentials.DeviceQimei36 != sess.Qimei36 {
-		t.Fatalf("unexpected result: %+v", result)
-	}
-	if !srv.isActive(sess.State) {
-		t.Fatal("subscription should stay online until the session is closed")
-	}
-
-	// 会话释放后订阅连接关闭。
-	sess.Close()
-	waitFor(t, 3*time.Second, func() bool { return srv.activeConnections() == 0 }, "subscription should close after session.Close")
 }

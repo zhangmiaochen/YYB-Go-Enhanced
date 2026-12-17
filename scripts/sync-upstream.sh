@@ -12,7 +12,8 @@ if ! git remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
   git remote add "$UPSTREAM_REMOTE" https://github.com/525815266/YYB-Go-Enhanced.git
 fi
 
-git fetch "$UPSTREAM_REMOTE" --tags --prune
+# 不拉取上游 tag：fork 与上游可能发布同名版本（例如 v0.3.23），只同步分支即可。
+git fetch "$UPSTREAM_REMOTE" --no-tags --prune
 git fetch origin --prune
 
 if git merge-base --is-ancestor "$UPSTREAM_BRANCH" develop; then
@@ -34,14 +35,16 @@ if git merge --no-ff "$UPSTREAM_BRANCH" -m "Merge upstream $UPSTREAM_REMOTE into
   echo "  git checkout develop && git merge --no-ff $branch && git push origin develop"
 else
   cat <<'EOF'
-存在冲突，按以下顺序处理：
+存在冲突，按以下顺序处理（详见 docs/fork-maintenance.md）：
   1. git status 查看冲突文件；
-  2. 重点冲突文件（保留上游新逻辑，同时保留 fork 的订阅长连接钩子）：
-     - internal/qr/qr.go              : Session.sub / Session.Close / acquireSubscription 调用点
-     - internal/httpapi/quick_login.go: quickLoginSession.release + handleQuickLogin 的 defer Release
-     - internal/httpapi/app.go        : dropQRSession / pruneQR 中调用 Session.Close()
-     - internal/qr/appstore_subscribe.go : fork 新增文件，上游通常不会改
-     - VERSION / Dockerfile / CHANGELOG.md / .github/workflows/docker-publish.yml
+  2. 冲突处理原则：
+     - internal/**、cmd/**、resource/**、docs/*.md（除 fork-maintenance.md）：以上游为准
+       git checkout --theirs <文件> && git add <文件>
+     - CHANGELOG.md：新建 fork 版本小节放最上面，汇总上游更新 + fork 说明
+     - VERSION / Dockerfile / internal/version/version.go：取上游版本 +1 作为 fork 发版号
+     - .github/workflows/docker-publish.yml / compose.yaml / README.md /
+       scripts/sync-upstream.sh / docs/fork-maintenance.md：保留 fork 内容
+     - 若上游改动与 fork 定制重叠，优先采用上游实现，不要维护第二套 internal 实现
   3. git add <已解决文件> && git commit（不要 merge --abort 掉上游改动）
   4. go test ./... 全绿后合并回 develop。
 EOF
