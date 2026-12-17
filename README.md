@@ -1,6 +1,6 @@
 # YYB-Go-Enhanced（Fork 维护版）
 
-[![Version](https://img.shields.io/badge/version-v0.3.23-c51a63?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.3.24-c51a63?style=flat-square)](CHANGELOG.md)
 [![Docker 构建](https://img.shields.io/github/actions/workflow/status/zhangmiaochen/YYB-Go-Enhanced/docker-publish.yml?branch=main&style=flat-square&logo=docker&label=docker)](https://github.com/zhangmiaochen/YYB-Go-Enhanced/actions/workflows/docker-publish.yml)
 [![Release 构建](https://img.shields.io/github/actions/workflow/status/zhangmiaochen/YYB-Go-Enhanced/release.yml?branch=main&style=flat-square&label=release)](https://github.com/zhangmiaochen/YYB-Go-Enhanced/actions/workflows/release.yml)
 [![Go 版本](https://img.shields.io/github/go-mod/go-version/zhangmiaochen/YYB-Go-Enhanced?style=flat-square&logo=go)](go.mod)
@@ -10,31 +10,31 @@
 保留原版的全部能力，并修复应用宝扫码回调 `HTTP 403`，同时持续合并上游新功能。
 
 - 镜像：`ghcr.io/zhangmiaochen/yyb-go-enhanced`（`linux/amd64` + `linux/arm64`）
-- 当前版本：`v0.3.23`
+- 当前版本：`v0.3.24`（已合并上游 `v0.3.23`）
 - 分支：`main`（稳定版 / 默认分支）、`develop`（集成分支）
 - 维护说明：[docs/fork-maintenance.md](docs/fork-maintenance.md)
 
 ## 本 fork 改了什么
 
-### 1. 修复应用宝扫码 / 快捷登录 403
+本 fork 的定位是**跟随上游 + 保留自己的发布与维护配置**，目前基于上游 `v0.3.23`：
 
-自 v0.3.22 起，腾讯的应用宝回调 `pcyyb_oauth` 增加了校验：**必须存在该 `guid` 注册的 `wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe` 长连接，且回调时连接仍在线**，断开后约 50ms 内立即返回 403。
+### 1. 已同步的上游 v0.3.23 能力
 
-v0.3.22 原版只发送一条 `{"guid","type":2}` 登记帧后就断开连接，因此仍会被拒绝。本 fork 在 `internal/qr/appstore_subscribe.go` 中实现了常驻订阅连接池：
+- **应用宝 / 手游助手订阅长连接与设备心跳**：为每个账号维护独立设备 `guid`/`qimei36` 与常驻 `wss` subscribe 订阅连接，登录前发送 `{"guid","type":1,"qimei36"}` 完成登记并保持在线；默认 300s 周期心跳（WebSocket Ping/Pong + `type=2` + 设备属性上报），支持自动重连、代理切换刷新、服务重启恢复与 LRU 淘汰清理；可通过 `YYB_APPSTORE_PING_INTERVAL`、`YYB_APPSTORE_PING_TIMEOUT`、`YYB_APPSTORE_QIMEI36` 调整。应用宝扫码 / 电脑微信快捷登录的 `pcyyb_oauth` 403 问题由该机制解决（上游 `internal/qr/appstore_live_test.go` 提供真实网关 200/403 联调测试）。
+- **手游助手修复**：扫码授权回调异常与失败后的无效重试修复、设备标识持久化复用、保活刷新计划修正。
+- **公众号 H5 授权增强**：`/wx/h5code`、`/wxapp/getH5Code`、`/wx/oauth` 自动模式支持 A8Key 授权回退（`snsapi_userinfo` / `snsapi_base`）；新增 `POST /wxapp/OAuthAuthorize` 与协议令牌保护的 `GET/POST /wxapp/accounts`。
+- **控制台优化**：应用宝 / 手游助手账号卡片「心跳周期」进度条、运行参数页订阅心跳配置与在线订阅状态、多渠道扫码链接复用与旧链接清理提示。
 
-- 发送官方客户端订阅帧 `{"guid":"<32位hex>","type":1,"qimei36":"<36位hex>"}`，收到 `{"Ret":0,"Msg":"ok"}` 后才视为在线；
-- 同一 `guid` 复用同一条连接：扫码生成二维码前建立、快捷登录准备阶段持有、回调换票全程在线；
-- 断线自动重连（100ms 起指数退避，上限 2s），每 20s 发 WebSocket ping 保活；
-- 沿用账号代理链路（HTTP CONNECT / SOCKS5 鉴权、`HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`）；
-- 会话取消、过期或确认完成后释放连接。
+> 历史说明：fork 的 `v0.3.23` 初版曾自带一套会话级 `appstore_subscribe.go` 修复 403；合并上游 `v0.3.23` 后，订阅 / 会话层已统一为上游的双通道订阅守护实现（功能是原方案的超集），fork 只保留自己的镜像构建、文档和维护脚本。
 
-### 2. 自动化与维护
+### 2. Fork 自有配置
 
-- **多架构 Docker 自动构建**：推送 `main` / `develop` / `v*` 标签时自动 buildx 构建并推送到 GHCR，构建阶段自动跑 `go test ./...`；
-- **GitFlow**：`main` / `develop` / `feature/*` / `release/*` / `hotfix/*`，发版步骤见 [维护手册](docs/fork-maintenance.md)；
-- **上游同步**：`bash scripts/sync-upstream.sh` 一键 fetch 并合并 `upstream/main` 到 `develop`，冲突高发文件与处理原则见维护手册。
+- **独立 Docker 镜像**：`ghcr.io/zhangmiaochen/yyb-go-enhanced`（`linux/amd64` + `linux/arm64`），推送 `main` / `develop` / `v*` 自动构建；
+- **GitFlow**：`main` / `develop` / `feature/*` / `release/*` / `hotfix/*`；
+- **上游同步**：`bash scripts/sync-upstream.sh` 一键合并 `upstream/main` 到 `develop`，流程与冲突处理见 [docs/fork-maintenance.md](docs/fork-maintenance.md)；
+- **独立 README 与维护文档**（本文件、`docs/fork-maintenance.md`）。
 
-> 应用内「检查更新」默认查询原版仓库，仅作为**上游有新版本**的提醒。不要用原版二进制/镜像直接覆盖本 fork 的运行实例（原版不含订阅长连接修复），请先合并上游，再由 fork 的 CI 发版。
+> 应用内「检查更新」默认查询原版仓库，仅作为**上游有新版本**的提醒；不要用原版二进制/镜像直接覆盖本 fork 的运行实例，请先合并上游，再由 fork 的 CI 发版。
 
 ## 快速开始（Docker Compose）
 
@@ -84,8 +84,8 @@ docker compose up -d
 
 | 标签 | 说明 |
 | --- | --- |
-| `latest`、`main` | 当前 `main` 分支构建（当前为 `v0.3.23`） |
-| `0.3.23`、`v0.3.23` | 固定版本，推荐生产环境使用 |
+| `latest`、`main` | 当前 `main` 分支构建（当前为 `v0.3.24`） |
+| `0.3.24`、`v0.3.24` | 固定版本，推荐生产环境使用 |
 | `develop` | `develop` 分支最新构建，联调/尝鲜用 |
 | `sha-xxxxxxx` | 对应提交的构建，用于回滚定位 |
 
@@ -107,6 +107,8 @@ Docker Compose 可读取同级 `.env`；有效的优先级为：**命令行参�
 | `YYB_QINGLONG_SERVER` | `yyb-go:8000` | 面板脚本回连本服务的默认地址 |
 | `YYB_NOTIFY_CHANNEL` / `YYB_NOTIFY_TOKEN` | 空 | 掉线通知：`serverchan`、`pushplus`、`qywx` |
 | `YYB_CIRCUIT_BREAKER` / `YYB_CODE_MIN_GAP` | `on` / `3s` | 取码熔断与同账号最小请求间隔，建议保持默认 |
+| `YYB_APPSTORE_PING_INTERVAL` / `YYB_APPSTORE_PING_TIMEOUT` | `300s` / `15s` | 应用宝 / 手游助手订阅心跳周期（10s~300s）与 Pong 等待超时（3s~120s），也可在控制台运行参数中热调 |
+| `YYB_APPSTORE_QIMEI36` | 空 | 可选：自定义应用宝渠道设备 `qimei36`，一般无需设置 |
 | `YYB_UPDATE_VERSION_URL` | 空 | 自定义版本检查地址（默认查询原版仓库） |
 
 完整环境变量、运行时热调参数与安全建议见 [docs/configuration.md](docs/configuration.md) 与 `.env.example`。
@@ -134,7 +136,7 @@ curl -X POST http://yyb-go:8000/wxapp/getCode \
 
 | 现象 | 处理 |
 | --- | --- |
-| 应用宝扫码仍提示 `应用宝授权回调失败（HTTP 403）` | 确认镜像版本 ≥ `0.3.23`（`v0.3.23` / `latest` / `main`）；仍失败时提交 `docker logs yyb-go-enhanced --tail=100` 的脱敏日志 |
+| 应用宝扫码仍提示 `应用宝授权回调失败（HTTP 403）` | 确认镜像版本 ≥ `0.3.24`（含上游 `v0.3.23` 订阅心跳实现，`latest` / `main`）；仍失败时提交 `docker logs yyb-go-enhanced --tail=100` 的脱敏日志 |
 | 登录后立刻跳回登录页 | 用 HTTP 访问却开启了 `YYB_COOKIE_SECURE=true`，改回 `false` 或配置 HTTPS |
 | SQLite 报 `permission denied` / `unable to open database file` | `data/db` 等挂载目录属主需为容器内 `yyb` 用户，见上方初始化命令 |
 | 更新镜像后页面还是旧版 | 不要整目录覆盖挂载 `resource/`，只挂载 `db`、`avatars`、`qr` 三个子目录 |
