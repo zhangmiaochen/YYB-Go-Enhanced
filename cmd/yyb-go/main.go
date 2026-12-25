@@ -30,6 +30,7 @@ func main() {
 	keepAliveInterval := flag.Duration("keepalive-interval", 2*time.Minute, "account keepalive check interval; 0 disables")
 	keepAliveAhead := flag.Duration("keepalive-ahead", 4*time.Minute, "refresh credentials this long before expiry")
 	resetAdmin := flag.String("reset-admin-password", "", "reset an existing administrator's password locally, then exit; password is read from stdin")
+	listAdmins := flag.Bool("list-admin-users", false, "list enabled administrator usernames from the existing authentication database, then exit")
 	flag.Parse()
 	executable, executableErr := os.Executable()
 	executableDir := ""
@@ -168,8 +169,9 @@ func main() {
 
 		// Website-application AppIDs never get a code and cost the account its
 		// authorization, so code requests refuse the known ones by default.
-		CodeDenyAppIDs:  envList("YYB_CODE_DENY_APPIDS"),
-		CodeAllowAppIDs: envList("YYB_CODE_ALLOW_APPIDS"),
+		CodeDenyAppIDs:   envList("YYB_CODE_DENY_APPIDS"),
+		CodeAllowAppIDs:  envList("YYB_CODE_ALLOW_APPIDS"),
+		CORSAllowOrigins: envList("YYB_CORS_ALLOW_ORIGINS"),
 
 		// An AppID whose code request reaches the upstream and comes back
 		// without a code is learned as dangerous and denied for every account;
@@ -180,8 +182,22 @@ func main() {
 		// (or dynamicAppIDDenyTotalStrikes failures in total); default is 2,
 		// so one bursted account cannot deny AppIDs other accounts still use.
 		CodeDynamicDenyThreshold: envInt("YYB_CODE_DYNAMIC_DENY_THRESHOLD", 2),
+
+		// H5 A8Key 5112 fallback and non-appstore fleet preference default on;
+		// operators can override them via env or runtime settings in the UI.
+		DisableH5A8KeyFallback:     !envBool("YYB_H5_A8KEY_FALLBACK", true),
+		DisableH5PreferNonAppstore: !envBool("YYB_H5_PREFER_NON_APPSTORE", true),
 	}
 
+	if *listAdmins {
+		if *resetAdmin != "" {
+			log.Fatal("-list-admin-users 和 -reset-admin-password 请分开执行")
+		}
+		if err := listAdminUsers(cfg, os.Stdout); err != nil {
+			log.Fatalf("无法查询管理员：%v", err)
+		}
+		return
+	}
 	if *resetAdmin != "" {
 		if err := resetAdminPassword(cfg, *resetAdmin, os.Stdin, os.Stdout); err != nil {
 			log.Fatalf("重置失败：%v", err)

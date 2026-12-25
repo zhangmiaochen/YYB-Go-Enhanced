@@ -13,13 +13,35 @@ import (
 	"yyb_go/internal/qr"
 )
 
+func isTerminalCallbackError(err error) bool {
+	var callback *qr.AppstoreCallbackError
+	if errors.As(err, &callback) {
+		return true
+	}
+	var gaCallback *gameassist.CallbackError
+	if errors.As(err, &gaCallback) {
+		return true
+	}
+	var gaRejected *gameassist.ExchangeRejectedError
+	return errors.As(err, &gaRejected)
+}
+
 func writeCallbackError(w http.ResponseWriter, err error) bool {
 	var callback *qr.AppstoreCallbackError
 	if errors.As(err, &callback) {
 		// All four scan pages retry 409/502. Repeating an OAuth exchange is unsafe.
+		data := map[string]any{
+			"stage":                "appstore_oauth_callback",
+			"retryable":            false,
+			"upstream_http_status": callback.Status,
+			"redirected":           callback.Redirected,
+		}
+		if callback.Code != 0 {
+			data["upstream_code"] = callback.Code
+		}
 		writeRawJSON(w, http.StatusUnprocessableEntity, apiEnvelope{
 			Code: http.StatusUnprocessableEntity, Msg: callback.Error(),
-			Data: map[string]any{"stage": "appstore_oauth_callback", "retryable": false, "upstream_http_status": callback.Status, "redirected": callback.Redirected},
+			Data: data,
 		})
 		return true
 	}
