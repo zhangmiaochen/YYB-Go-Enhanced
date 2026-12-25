@@ -3,8 +3,9 @@
 本仓库是 [525815266/YYB-Go-Enhanced](https://github.com/525815266/YYB-Go-Enhanced) 的 fork，
 定位是**持续同步上游新功能，同时维护自己的镜像构建、分支流程与文档**。
 
-- 当前版本：`v0.3.24`（= 上游 `v0.3.23` + fork 配置）
-- 上游 `v0.3.23` 已包含应用宝 / 手游助手订阅长连接与心跳保活实现（原来的 403 修复已并入上游）。
+- 当前版本：`v0.3.30`（= 上游 `v0.3.29` + fork 配置）
+- 上游自 `v0.3.23` 起包含应用宝 / 手游助手订阅长连接与心跳保活实现，`v0.3.24`–`v0.3.29`
+  继续补齐应用宝设备 `qimei36` 实签、失效设备复用防护、订阅对账、续期异常提醒等；fork 全部直接跟随上游。
 - fork `v0.3.23` 初版自带的 `internal/qr/appstore_subscribe.go` 会话级订阅实现已在 `v0.3.24`
   合并上游时移除，统一使用上游 `internal/qr/appstore_subscription.go` 的双通道订阅守护实现。
 
@@ -46,7 +47,7 @@ git fetch upstream --no-tags
 ```
 main      ──●──────────────●─────────  稳定版，每次合并/Tag 都自动构建多架构镜像
               \            /
-release/0.3.24 ●──●──────●           发布分支：版本号、CHANGELOG、fork 文档/配置
+release/0.3.30 ●──●──────●           发布分支：版本号、CHANGELOG、fork 文档/配置
                 \        /
 develop   ──●────●──●───●──────────    集成分支，新功能与上游同步先合到这里
               \  /
@@ -82,16 +83,16 @@ git push origin develop               # 触发 docker-publish，生成 :develop 
 ### 发版
 
 ```bash
-git checkout -b release/0.3.25 develop
+git checkout -b release/0.3.31 develop
 # 改 VERSION、Dockerfile 两处 ARG VERSION、internal/version/version.go、CHANGELOG.md
 # 同步更新 README 中的版本号与镜像标签
 go test ./...
-git commit -am "Release v0.3.25"
-git checkout main && git merge --no-ff release/0.3.25
-git tag -a v0.3.25 -m "v0.3.25"
+git commit -am "Release v0.3.31"
+git checkout main && git merge --no-ff release/0.3.31
+git tag -a v0.3.31 -m "v0.3.31"
 git push origin main --follow-tags    # 触发镜像 + 多平台二进制 + GitHub Release
-git checkout develop && git merge --no-ff release/0.3.25 && git push origin develop
-git branch -d release/0.3.25
+git checkout develop && git merge --no-ff release/0.3.31 && git push origin develop
+git branch -d release/0.3.31
 ```
 
 ### 紧急修复
@@ -100,14 +101,13 @@ git branch -d release/0.3.25
 git checkout -b hotfix/xxx main
 # 修复、测试、提交
 git checkout main && git merge --no-ff hotfix/xxx
-git tag -a v0.3.26 -m "hotfix"
+git tag -a v0.3.32 -m "hotfix"
 git push origin main --follow-tags
 git checkout develop && git merge --no-ff hotfix/xxx && git push origin develop
 ```
 
-**版本号约定**：fork 版本号要大于已合并的上游版本号（例如上游 `v0.3.23` → fork 发 `v0.3.24`）；
-fork tag 只保留在 `origin`，不要抓取上游同名 tag。上游后续发布 `v0.3.24` 时，合并后再发 fork 的
-`v0.3.25`。
+**版本号约定**：fork 版本号要大于已合并的上游版本号（例如上游 `v0.3.29` → fork 发 `v0.3.30`）；
+fork tag 只保留在 `origin`，不要抓取上游同名 tag。上游后续发布新版本时，合并后再在下一步发 fork 的版本号。
 
 ## 4. 自动构建 Docker（跨平台）
 
@@ -116,8 +116,8 @@ fork tag 只保留在 `origin`，不要抓取上游同名 tag。上游后续发�
 | 触发 | 镜像 Tag |
 |---|---|
 | push `develop` | `:develop`、`:sha-xxxxxxx` |
-| push `main` | `:main`、`:latest`、`:0.3.24`、`:v0.3.24`（若尚无该版本 tag）、`:sha-xxxxxxx` |
-| push tag `v*` | `:0.3.24`、`:v0.3.24`、`:latest`、`:sha-xxxxxxx` |
+| push `main` | `:main`、`:latest`、`:0.3.30`、`:v0.3.30`（若尚无该版本 tag）、`:sha-xxxxxxx` |
+| push tag `v*` | `:0.3.30`、`:v0.3.30`、`:latest`、`:sha-xxxxxxx` |
 | 手动 workflow_dispatch | 自定义 `image_tag`，可选同时更新 `latest` |
 
 - 架构：`linux/amd64` + `linux/arm64`（buildx + QEMU；构建阶段固定在 `$BUILDPLATFORM`，
