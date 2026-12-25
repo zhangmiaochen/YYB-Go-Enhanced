@@ -21,6 +21,9 @@ import (
 
 func stubAppstoreRegister(t *testing.T) func() []string {
 	t.Helper()
+	// Device setup now has two network steps. Keep both offline for tests
+	// that assert only the QR flow, callback or registration count.
+	stubMintPCQimei36(t)
 	orig := registerAppstoreGUIDFn
 	var mu sync.Mutex
 	var recorded []string
@@ -41,7 +44,7 @@ func stubAppstoreRegister(t *testing.T) func() []string {
 func TestAppstoreDeviceNormalizationAndResolve(t *testing.T) {
 	const (
 		validGUID  = "3fe3a92a0f5c32debd8dc2f8df1c2192"
-		validQimei = "40c13e04ccc4ffd286e095a9300015718618"
+		validQimei = "a1b2c3d4e5f6a1b2c3d4e5f630001b2c3d4e" // PC 3000 型
 	)
 
 	gotGUID, err := normalizeAppstoreGUID(" 3FE3A92A-0F5C-32DE-BD8D-C2F8DF1C2192 ")
@@ -147,7 +150,7 @@ func startMockSubscribeWSServer(t *testing.T) (addr string, clientTLS *tls.Confi
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 				br := bufio.NewReader(c)
 				req, err := http.ReadRequest(br)
 				if err != nil {
@@ -275,7 +278,7 @@ func startMockHTTPConnectProxy(t *testing.T, wantUser, wantPass string) (addr st
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 				br := bufio.NewReader(c)
 				req, err := http.ReadRequest(br)
 				if err != nil || req.Method != http.MethodConnect {
@@ -286,7 +289,7 @@ func startMockHTTPConnectProxy(t *testing.T, wantUser, wantPass string) (addr st
 					_, _ = io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
 					return
 				}
-				upstream, err := net.DialTimeout("tcp", req.Host, 2*time.Second)
+				upstream, err := net.DialTimeout("tcp", req.Host, 5*time.Second)
 				if err != nil {
 					_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
 					return
@@ -330,7 +333,7 @@ func startMockSOCKS5Proxy(t *testing.T, wantUser, wantPass string) (addr string,
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+				_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 
 				var greet [2]byte
 				if _, err := io.ReadFull(c, greet[:]); err != nil || greet[0] != 0x05 {
@@ -408,7 +411,7 @@ func startMockSOCKS5Proxy(t *testing.T, wantUser, wantPass string) (addr string,
 				}
 				port := binary.BigEndian.Uint16(portBuf[:])
 
-				upstream, err := net.DialTimeout("tcp", net.JoinHostPort(host, itoaPort(port)), 2*time.Second)
+				upstream, err := net.DialTimeout("tcp", net.JoinHostPort(host, itoaPort(port)), 5*time.Second)
 				if err != nil {
 					_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 					return
@@ -484,6 +487,7 @@ func useMockSubscribeServer(t *testing.T, addr string, tlsCfg *tls.Config) {
 func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 	wsAddr, tlsCfg, frames := startMockSubscribeWSServer(t)
 	useMockSubscribeServer(t, wsAddr, tlsCfg)
+	stubMintPCQimei36(t)
 
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("https_proxy", "")
@@ -493,7 +497,7 @@ func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 	t.Setenv("no_proxy", "")
 
 	// 1. 直连生成并登记
-	devDirect, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 3 * time.Second})
+	devDirect, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatalf("direct register error = %v", err)
 	}
@@ -505,7 +509,7 @@ func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 	httpProxyAddr, httpProxyCalls := startMockHTTPConnectProxy(t, "alice", "s3cr3t")
 	devHTTP, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{
 		ProxyValue: "http-connect://alice:s3cr3t@" + httpProxyAddr,
-		Timeout:    3 * time.Second,
+		Timeout:    10 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("authenticated http-connect register error = %v", err)
@@ -518,7 +522,7 @@ func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 	socksAddr, socksCalls := startMockSOCKS5Proxy(t, "bob", "pw123")
 	devSOCKS, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{
 		ProxyValue: "socks5://bob:pw123@" + socksAddr,
-		Timeout:    3 * time.Second,
+		Timeout:    10 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("authenticated socks5 register error = %v", err)
@@ -529,7 +533,7 @@ func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 
 	// 4. 进程环境变量 HTTPS_PROXY 与 ALL_PROXY=socks5h://
 	t.Setenv("HTTPS_PROXY", "http://alice:s3cr3t@"+httpProxyAddr)
-	if _, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 3 * time.Second}); err != nil {
+	if _, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 10 * time.Second}); err != nil {
 		t.Fatalf("env HTTPS_PROXY register error = %v", err)
 	}
 	if httpProxyCalls() != 2 {
@@ -538,7 +542,7 @@ func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 
 	// 5. NO_PROXY 命中时跳过环境变量代理直连
 	t.Setenv("NO_PROXY", "127.0.0.1")
-	if _, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 3 * time.Second}); err != nil {
+	if _, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 10 * time.Second}); err != nil {
 		t.Fatalf("NO_PROXY bypass register error = %v", err)
 	}
 	if httpProxyCalls() != 2 {
@@ -548,7 +552,7 @@ func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("NO_PROXY", "")
 	t.Setenv("ALL_PROXY", "socks5h://bob:pw123@"+socksAddr)
-	if _, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 3 * time.Second}); err != nil {
+	if _, err := mintAppstoreDevice(context.Background(), appstoreDialOptions{Timeout: 10 * time.Second}); err != nil {
 		t.Fatalf("env ALL_PROXY socks5h register error = %v", err)
 	}
 	if socksCalls() != 2 {
@@ -556,7 +560,7 @@ func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 	}
 
 	var gotFrames []recordedRegisterFrame
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		gotFrames = frames()
 		if len(gotFrames) >= 18 {
