@@ -229,7 +229,11 @@ func mintAppstoreDeviceAttempt(ctx context.Context, guid string, opts appstoreDi
 	// 未配置时通过 snowflake 为该 guid 签发独立 PC 型 qimei36。
 	qimei36 := realAppstoreQimei36()
 	if qimei36 == "" {
-		minted, err := mintPCQimei36Fn(ctx, guid, qimeiProxyHTTPClient(opts.ProxyValue, opts.Timeout))
+		proxyClient, err := qimeiProxyHTTPClient(opts.ProxyValue, opts.Timeout)
+		if err != nil {
+			return appstoreDevice{}, err
+		}
+		minted, err := mintPCQimei36Fn(ctx, guid, proxyClient)
 		if err != nil {
 			return appstoreDevice{}, err
 		}
