@@ -683,6 +683,9 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	qimei36 := strings.TrimSpace(sess.Qimei36)
 	if qimei36 == "" {
 		qimei36 = EffectiveAppstoreQimei36(guid, "")
+		if qimei36 == "" {
+			return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Reason: "缺少设备标识（qimei36），请重新扫码"}
+		}
 		sess.Qimei36 = qimei36
 	}
 	cb := callbackURL + "?" + url.Values{
@@ -703,8 +706,15 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	req.Header.Set("Sec-Fetch-Mode", "navigate")
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Header.Set("Sec-Fetch-User", "?1")
-	for _, ck := range appstoreDeviceCookies(guid, qimei36) {
-		req.AddCookie(&http.Cookie{Name: ck.Name, Value: ck.Value})
+	// 真机 Cookie 形如 yybClient-id=<uuid>, guid=..., qimei36=..., ...（逗号分隔的
+	// 复合值，值内含空格）。net/http 的 AddCookie 会把含空格的值自动加引号，
+	// 与真机请求不一致，这里直接写原始 Cookie 头。
+	if cookies := appstoreDeviceCookies(guid, qimei36); len(cookies) > 0 {
+		parts := make([]string, 0, len(cookies))
+		for _, ck := range cookies {
+			parts = append(parts, ck.Name+"="+ck.Value)
+		}
+		req.Header.Set("Cookie", strings.Join(parts, "; "))
 	}
 	resp, err := sess.HTTPClient.Do(req)
 	if err != nil {

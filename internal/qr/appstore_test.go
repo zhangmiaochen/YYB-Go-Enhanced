@@ -19,6 +19,29 @@ import (
 
 var hex36RE = regexp.MustCompile(`^[0-9a-f]{36}$`)
 var hex32RE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var uuidV4RE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// parseYYBClientIDCookie 解析真机同款 yybClient-id 复合 Cookie：
+// yybClient-id=<uuid>, guid=<guid>, qimei36=<36hex>, pkgname=, ..., appid=..., scope=
+func parseYYBClientIDCookie(t *testing.T, r *http.Request) map[string]string {
+	t.Helper()
+	ck, err := r.Cookie("yybClient-id")
+	if err != nil {
+		t.Fatalf("callback cookie yybClient-id = %v", err)
+	}
+	fields := map[string]string{}
+	for i, part := range strings.Split(ck.Value, ", ") {
+		part = strings.TrimSpace(part)
+		if i == 0 {
+			fields["yybClient-id"] = part
+			continue
+		}
+		if k, v, ok := strings.Cut(part, "="); ok {
+			fields[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	return fields
+}
 
 func assertCallbackIdentityHeaders(t *testing.T, r *http.Request, wantState string) string {
 	t.Helper()
@@ -31,15 +54,27 @@ func assertCallbackIdentityHeaders(t *testing.T, r *http.Request, wantState stri
 	if gotState := r.URL.Query().Get("state"); gotState != wantState {
 		t.Fatalf("callback query state = %q, want %q", gotState, wantState)
 	}
-	guidCk, err := r.Cookie("guid")
-	if err != nil || guidCk.Value != wantState {
-		t.Fatalf("callback guid cookie = %v (err=%v), want %q", guidCk, err, wantState)
+	fields := parseYYBClientIDCookie(t, r)
+	if !uuidV4RE.MatchString(fields["yybClient-id"]) {
+		t.Fatalf("callback yybClient-id = %q, want UUIDv4", fields["yybClient-id"])
 	}
-	qimeiCk, err := r.Cookie("qimei36")
-	if err != nil || !hex36RE.MatchString(qimeiCk.Value) {
-		t.Fatalf("callback qimei36 cookie = %v (err=%v), want 36-char lowercase hex", qimeiCk, err)
+	if fields["guid"] != wantState {
+		t.Fatalf("callback cookie guid = %q, want %q", fields["guid"], wantState)
 	}
-	return qimeiCk.Value
+	if !hex36RE.MatchString(fields["qimei36"]) {
+		t.Fatalf("callback cookie qimei36 = %q, want 36-char lowercase hex", fields["qimei36"])
+	}
+	if fields["appid"] != AppID || fields["login_from"] != "platform_login" || fields["channel"] != "10020" {
+		t.Fatalf("callback composite cookie fields = %+v", fields)
+	}
+	// 复核实网要求：独立 guid/qimei36 Cookie 仍需存在，网关当前靠它们解析设备身份。
+	if ck, err := r.Cookie("guid"); err != nil || ck.Value != wantState {
+		t.Fatalf("callback separate guid cookie = %v (err=%v), want %q", ck, err, wantState)
+	}
+	if ck, err := r.Cookie("qimei36"); err != nil || ck.Value != fields["qimei36"] {
+		t.Fatalf("callback separate qimei36 cookie = %v (err=%v)", ck, err)
+	}
+	return fields["qimei36"]
 }
 
 func appstoreFixture(t *testing.T, rt roundTripFunc) (*Client, *Session) {
@@ -50,7 +85,7 @@ func appstoreFixture(t *testing.T, rt roundTripFunc) (*Client, *Session) {
 	}
 	hc := &http.Client{Jar: jar, Transport: rt}
 	return &Client{loginBuffers: protocol.NewLoginBufferClientWithHTTPClient(hc, time.Second)},
-		&Session{Product: "appstore", AuthorizeCode: "private-test-code", State: "test-session", HTTPClient: hc, Jar: jar}
+		&Session{Product: "appstore", AuthorizeCode: "private-test-code", State: "test-session", Qimei36: testRealQimei36, HTTPClient: hc, Jar: jar}
 }
 
 func TestAppstoreOAuthSessionState(t *testing.T) {
@@ -222,8 +257,8 @@ func TestAppstoreCallbackSendsClientIdentityHeadersAndCookies(t *testing.T) {
 					Body: http.NoBody,
 				}, nil
 			case "/login/login_result.html":
-				if ck, _ := r.Cookie("guid"); ck != nil {
-					t.Fatalf("unexpected guid cookie leaked on redirect: %v", ck)
+				if ck, _ := r.Cookie("yybClient-id"); ck != nil {
+					t.Fatalf("unexpected device cookie leaked on redirect: %v", ck)
 				}
 				return &http.Response{Request: r, StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			case "/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth":
@@ -239,7 +274,7 @@ func TestAppstoreCallbackSendsClientIdentityHeadersAndCookies(t *testing.T) {
 		}
 		hc := &http.Client{Jar: jar, Transport: rt}
 		c := &Client{loginBuffers: protocol.NewLoginBufferClientWithHTTPClient(hc, time.Second)}
-		s := &Session{Product: "appstore", AuthorizeCode: "test-code", ClientGUID: state, State: state, HTTPClient: hc, Jar: jar}
+		s := &Session{Product: "appstore", AuthorizeCode: "test-code", ClientGUID: state, State: state, Qimei36: testRealQimei36, HTTPClient: hc, Jar: jar}
 		res, err := c.GetLoginBuffer(context.Background(), s)
 		if err != nil {
 			t.Fatalf("GetLoginBuffer() error = %v", err)
@@ -284,10 +319,8 @@ func TestQuickAppstoreLoginSendsRequiredCallbackHeaders(t *testing.T) {
 	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodGet {
 			gotState = r.URL.Query().Get("state")
-			if c, err := r.Cookie("guid"); err == nil {
-				gotGUIDCookie = c.Value
-			}
 			gotQimei = assertCallbackIdentityHeaders(t, r, gotState)
+			gotGUIDCookie = parseYYBClientIDCookie(t, r)["guid"]
 			return &http.Response{
 				Request:    r,
 				StatusCode: http.StatusOK,
@@ -381,11 +414,11 @@ func TestAppstoreCallback403DistinguishesBusinessCodes(t *testing.T) {
 			wantDeviceReject: false,
 		},
 		{
-			name:             "empty body does not identify a device rejection",
-			body:             "",
-			wantCode:         0,
-			wantSubstr:       "原因未确认",
-			forbidSubstr:     "设备标识",
+			name:         "empty body does not identify a device rejection",
+			body:         "",
+			wantCode:     0,
+			wantSubstr:   "原因未确认",
+			forbidSubstr: "设备标识",
 		},
 		{
 			name:         "oversized response with valid prefix",

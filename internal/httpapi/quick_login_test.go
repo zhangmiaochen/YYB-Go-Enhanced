@@ -201,7 +201,8 @@ func TestAppstoreCallbackRefusalStopsPollAndSave(t *testing.T) {
 	app.qrSessions["refused"] = &qrLoginSession{
 		Client: app.qr,
 		Session: &qr.Session{ID: "refused", CreatedAt: time.Now(), Product: "appstore",
-			HTTPClient: hc, State: "private-state", AuthorizeCode: "private-code"},
+			HTTPClient: hc, State: "private-state", AuthorizeCode: "private-code",
+			Qimei36: "a1b2c3d4e5f6a1b2c3d4e5f630001b2c3d4e"},
 	}
 	handler := app.Handler()
 	for _, action := range []string{"confirm", "poll", "confirm"} {
@@ -313,8 +314,12 @@ func TestQuickLoginAppstoreReusesPreparedDeviceIdentity(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/pc_yyb/pcyyb_oauth":
 			callbackState = r.URL.Query().Get("state")
-			if c, err := r.Cookie("guid"); err == nil {
-				callbackGUIDCookie = c.Value
+			if c, err := r.Cookie("yybClient-id"); err == nil {
+				for _, part := range strings.Split(c.Value, ", ") {
+					if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok && k == "guid" {
+						callbackGUIDCookie = v
+					}
+				}
 			}
 			return &http.Response{
 				Request:    r,

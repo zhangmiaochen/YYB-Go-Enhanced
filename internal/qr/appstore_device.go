@@ -75,13 +75,15 @@ func normalizeAppstoreQimei36(raw string) string {
 	return s
 }
 
+// newAppstoreGUID 生成 32 位小写十六进制设备 guid。
+// 真机抓包中的应用宝 guid（99ad3fdf5d6a2e8e0481c157c2b37169）是纯随机 hex，
+// 第 13 位为 2、第 17 位为 0，不满足 UUIDv4 的固定版本位/变体位；这里直接生成
+// 16 字节随机数，不再强塞 UUIDv4 位，避免所有合成 guid 出现统一正则特征。
 func newAppstoreGUID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
 	return hex.EncodeToString(b[:]), nil
 }
 
