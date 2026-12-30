@@ -144,45 +144,44 @@ func appstoreClientID(guid string) string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// appstoreClientIDCookieValue 拼出真机 pcyyb_oauth 回调使用的 yybClient-id 复合值。
-// 本地真机抓包：
+// appstoreDeviceCookies 返回应用宝设备身份 Cookie 集，对齐真机 CEF 的 cookie jar：
+//   - yybClient-id=<uuid>（账号稳定派生的 UUIDv4，或 YYB_APPSTORE_CLIENT_ID 覆盖值）
+//   - guid / qimei36（回调网关实际校验的独立 Cookie）
+//   - pkgname / from_channel / appid / login_from / login_method / channel /
+//     wx_sdk_version / androws_version / logintype / openid / refreshtoken /
+//     nickname / head_img_url / scope（真机抓包同款字段集，空值保留）
 //
-//	Cookie: yybClient-id=<uuid>, guid=<state>, qimei36=<36hex>, pkgname=, from_channel=,
-//	        appid=wxd44977328b36e647, login_from=platform_login, login_method=fast_login,
-//	        channel=10020, wx_sdk_version=5.10.7300.414, androws_version=5.10.8300.6980,
-//	        logintype=, openid=, refreshtoken=, nickname=, head_img_url=, scope=
-func appstoreClientIDCookieValue(guid, qimei, clientID string) string {
-	if strings.TrimSpace(clientID) == "" {
-		clientID = appstoreClientID(guid)
-	}
-	return clientID +
-		", guid=" + guid +
-		", qimei36=" + qimei +
-		", pkgname=, from_channel=, appid=" + AppID +
-		", login_from=platform_login, login_method=fast_login, channel=10020" +
-		", wx_sdk_version=5.10.7300.414, androws_version=5.10.8300.6980" +
-		", logintype=, openid=, refreshtoken=, nickname=, head_img_url=, scope="
-}
-
-// appstoreDeviceCookies 返回应用宝设备身份 Cookie 集，格式对齐真机：
-//   - 首条固定为 yybClient-id=<uuid>, guid=<guid>, qimei36=<qimei>, appid=..., ...
-//     的复合值（HTTP 解析后是一个名为 yybClient-id 的 Cookie，与真机抓包一致）；
-//   - 当 qimei36 命中 YYB_APPSTORE_* 真实设备配置时，其余字段复用该设备的
-//     ClientID，并追加配套灯塔 Cookie（_qimei_uuid42/_qimei_fingerprint/_qimei_h38/_qimei_q36）。
+// 注意：本地抓包里的逗号串是多个 Cookie 头经抓包工具合并后的形态；实网探测表明
+// pcyyb_oauth 网关只按分号解析独立 Cookie，仅发逗号复合值会返回 403 -105。
+// 当 qimei36 命中 YYB_APPSTORE_* 真实设备配置时，追加该设备的灯塔 Cookie。
 func appstoreDeviceCookies(guid, qimei string) []appstoreDeviceCookie {
 	clientID := ""
 	p := currentAppstoreProfile()
 	profileMatched := p.Qimei36 != "" && strings.EqualFold(p.Qimei36, strings.TrimSpace(qimei))
-	if profileMatched {
-		clientID = p.ClientID
+	if profileMatched && strings.TrimSpace(p.ClientID) != "" {
+		clientID = strings.TrimSpace(p.ClientID)
 	}
-	// 实网验证：pcyyb_oauth 网关仍必须能从独立 Cookie 中读到 guid/qimei36（仅发
-	// yybClient-id 复合值会被判 403 -105 登录风险），因此复合 Cookie 与独立
-	// guid/qimei36 同时携带，兼容真机结构与当前网关解析逻辑。
+	if clientID == "" {
+		clientID = appstoreClientID(guid)
+	}
 	cookies := []appstoreDeviceCookie{
-		{Name: "yybClient-id", Value: appstoreClientIDCookieValue(guid, qimei, clientID)},
+		{Name: "yybClient-id", Value: clientID},
 		{Name: "guid", Value: guid},
 		{Name: "qimei36", Value: qimei},
+		{Name: "pkgname", Value: ""},
+		{Name: "from_channel", Value: ""},
+		{Name: "appid", Value: AppID},
+		{Name: "login_from", Value: "platform_login"},
+		{Name: "login_method", Value: "fast_login"},
+		{Name: "channel", Value: "10020"},
+		{Name: "wx_sdk_version", Value: "5.10.7300.414"},
+		{Name: "androws_version", Value: "5.10.8300.6980"},
+		{Name: "logintype", Value: ""},
+		{Name: "openid", Value: ""},
+		{Name: "refreshtoken", Value: ""},
+		{Name: "nickname", Value: ""},
+		{Name: "head_img_url", Value: ""},
+		{Name: "scope", Value: ""},
 	}
 	if !profileMatched {
 		return cookies

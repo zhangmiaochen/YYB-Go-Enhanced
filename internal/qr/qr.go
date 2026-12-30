@@ -706,9 +706,9 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	req.Header.Set("Sec-Fetch-Mode", "navigate")
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Header.Set("Sec-Fetch-User", "?1")
-	// 真机 Cookie 形如 yybClient-id=<uuid>, guid=..., qimei36=..., ...（逗号分隔的
-	// 复合值，值内含空格）。net/http 的 AddCookie 会把含空格的值自动加引号，
-	// 与真机请求不一致，这里直接写原始 Cookie 头。
+	// 按真机 CEF 的 cookie jar 写法直接拼原始 Cookie 头：yybClient-id、guid、
+	// qimei36 与 appid/channel/版本等字段各自为独立 Cookie（分号分隔），
+	// 与 pcyyb_oauth 网关实际解析方式一致。
 	if cookies := appstoreDeviceCookies(guid, qimei36); len(cookies) > 0 {
 		parts := make([]string, 0, len(cookies))
 		for _, ck := range cookies {
