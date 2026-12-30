@@ -2,6 +2,18 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
+## v0.3.33 - 2026-12-30（修正应用宝回调 Cookie 形态为真机独立 Cookie 集）
+
+- 实网逐项探测（复用实时订阅 + 无效 code）确认 `pcyyb_oauth` 网关的判定逻辑：
+  - 只按分号解析独立 Cookie：`guid` 缺失/格式错误、与 `state` 不一致、或该 `guid` 的 `subscribe` 连接不在线 → HTTP 403 `-105`；
+  - `guid` 正确且订阅在线时业务 code 才被处理（无效 code 返回 HTTP 200 `-107`）；`qimei36` 可缺省，存在时要求 36 位 hex；
+  - 逗号分隔的 `yybClient-id=<uuid>, guid=..., ...` 复合值完全不被网关解析，仅发送它会得到 403 `-105`。本地抓包里的逗号串是多个 Cookie 头经抓包工具合并后的展示形态，不是单个 Cookie 的值。v0.3.32 能通过只是因为同时保留了独立 `guid`/`qimei36`。
+- 修正实现（`internal/qr/appstore_identity.go`）：
+  - `yybClient-id` 改为单独的纯 UUIDv4（由 guid 稳定派生，或 `YYB_APPSTORE_CLIENT_ID` 覆盖）；
+  - `guid`、`qimei36`、`pkgname`、`from_channel`、`appid`、`login_from`、`login_method`、`channel`、`wx_sdk_version`、`androws_version`、`logintype`、`openid`、`refreshtoken`、`nickname`、`head_img_url`、`scope` 各为独立 Cookie（字段顺序与空值对齐真机抓包）；
+  - 回调与订阅握手共用同一套 Cookie 集；带 `YYB_APPSTORE_QIMEI36` 真实设备配置时继续追加灯塔 Cookie。
+- 验证：订阅 `type=1` 登记 ack 成功、`pcyyb_oauth` 返回 200 `-107`；同步更新 `appstore_test.go`、`appstore_profile_test.go`、`quick_login_test.go` 的 Cookie 断言。
+
 ## v0.3.32 - 2026-12-30（应用宝设备标识二次风控加固）
 
 - 画像硬件自洽性：
