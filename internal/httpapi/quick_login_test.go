@@ -314,12 +314,11 @@ func TestQuickLoginAppstoreReusesPreparedDeviceIdentity(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/pc_yyb/pcyyb_oauth":
 			callbackState = r.URL.Query().Get("state")
-			if c, err := r.Cookie("yybClient-id"); err == nil {
-				for _, part := range strings.Split(c.Value, ", ") {
-					if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok && k == "guid" {
-						callbackGUIDCookie = v
-					}
-				}
+			if c, err := r.Cookie("guid"); err == nil {
+				callbackGUIDCookie = c.Value
+			}
+			if c, err := r.Cookie("yybClient-id"); err == nil && strings.Contains(c.Value, ",") {
+				t.Fatalf("yybClient-id must be plain UUID, got %q", c.Value)
 			}
 			return &http.Response{
 				Request:    r,

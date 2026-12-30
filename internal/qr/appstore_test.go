@@ -21,24 +21,10 @@ var hex36RE = regexp.MustCompile(`^[0-9a-f]{36}$`)
 var hex32RE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var uuidV4RE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// parseYYBClientIDCookie 解析真机同款 yybClient-id 复合 Cookie：
-// yybClient-id=<uuid>, guid=<guid>, qimei36=<36hex>, pkgname=, ..., appid=..., scope=
-func parseYYBClientIDCookie(t *testing.T, r *http.Request) map[string]string {
-	t.Helper()
-	ck, err := r.Cookie("yybClient-id")
-	if err != nil {
-		t.Fatalf("callback cookie yybClient-id = %v", err)
-	}
+func callbackCookieMap(r *http.Request) map[string]string {
 	fields := map[string]string{}
-	for i, part := range strings.Split(ck.Value, ", ") {
-		part = strings.TrimSpace(part)
-		if i == 0 {
-			fields["yybClient-id"] = part
-			continue
-		}
-		if k, v, ok := strings.Cut(part, "="); ok {
-			fields[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
+	for _, ck := range r.Cookies() {
+		fields[ck.Name] = ck.Value
 	}
 	return fields
 }
@@ -54,9 +40,9 @@ func assertCallbackIdentityHeaders(t *testing.T, r *http.Request, wantState stri
 	if gotState := r.URL.Query().Get("state"); gotState != wantState {
 		t.Fatalf("callback query state = %q, want %q", gotState, wantState)
 	}
-	fields := parseYYBClientIDCookie(t, r)
-	if !uuidV4RE.MatchString(fields["yybClient-id"]) {
-		t.Fatalf("callback yybClient-id = %q, want UUIDv4", fields["yybClient-id"])
+	fields := callbackCookieMap(r)
+	if !uuidV4RE.MatchString(fields["yybClient-id"]) || strings.Contains(fields["yybClient-id"], ",") {
+		t.Fatalf("callback yybClient-id = %q, want plain UUIDv4", fields["yybClient-id"])
 	}
 	if fields["guid"] != wantState {
 		t.Fatalf("callback cookie guid = %q, want %q", fields["guid"], wantState)
@@ -64,15 +50,25 @@ func assertCallbackIdentityHeaders(t *testing.T, r *http.Request, wantState stri
 	if !hex36RE.MatchString(fields["qimei36"]) {
 		t.Fatalf("callback cookie qimei36 = %q, want 36-char lowercase hex", fields["qimei36"])
 	}
-	if fields["appid"] != AppID || fields["login_from"] != "platform_login" || fields["channel"] != "10020" {
-		t.Fatalf("callback composite cookie fields = %+v", fields)
+	for name, want := range map[string]string{
+		"appid":           AppID,
+		"login_from":      "platform_login",
+		"login_method":    "fast_login",
+		"channel":         "10020",
+		"wx_sdk_version":  "5.10.7300.414",
+		"androws_version": "5.10.8300.6980",
+	} {
+		if fields[name] != want {
+			t.Fatalf("callback cookie %s = %q, want %q (all=%+v)", name, fields[name], want, fields)
+		}
 	}
-	// 复核实网要求：独立 guid/qimei36 Cookie 仍需存在，网关当前靠它们解析设备身份。
-	if ck, err := r.Cookie("guid"); err != nil || ck.Value != wantState {
-		t.Fatalf("callback separate guid cookie = %v (err=%v), want %q", ck, err, wantState)
+	for _, name := range []string{"pkgname", "from_channel", "logintype", "openid", "refreshtoken", "nickname", "head_img_url", "scope"} {
+		if _, exists := fields[name]; !exists {
+			t.Fatalf("callback cookie jar missing empty field %q (all=%+v)", name, fields)
+		}
 	}
-	if ck, err := r.Cookie("qimei36"); err != nil || ck.Value != fields["qimei36"] {
-		t.Fatalf("callback separate qimei36 cookie = %v (err=%v)", ck, err)
+	if strings.Contains(r.Header.Get("Cookie"), "yybClient-id=\"") {
+		t.Fatalf("unexpected quoted Cookie header: %q", r.Header.Get("Cookie"))
 	}
 	return fields["qimei36"]
 }
@@ -320,7 +316,7 @@ func TestQuickAppstoreLoginSendsRequiredCallbackHeaders(t *testing.T) {
 		if r.Method == http.MethodGet {
 			gotState = r.URL.Query().Get("state")
 			gotQimei = assertCallbackIdentityHeaders(t, r, gotState)
-			gotGUIDCookie = parseYYBClientIDCookie(t, r)["guid"]
+			gotGUIDCookie = callbackCookieMap(r)["guid"]
 			return &http.Response{
 				Request:    r,
 				StatusCode: http.StatusOK,
