@@ -2,6 +2,21 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
+## v0.3.31 - 2026-12-30（同步上游 v0.3.30 + 应用宝设备画像风控加固）
+
+- 同步上游 [525815266/YYB-Go-Enhanced](https://github.com/525815266/YYB-Go-Enhanced) `v0.3.30`（`95183fc..5dcd962`）：
+  - 修复失效账号删除问题（#205）：清理面板变量与专属任务时核对账号标记、跳过复用编号、校验青龙业务状态；删除失败补充运行日志并保留本地账号等待手工确认；
+  - 修复雷电 / QQ 浏览器 / 手游助手原生 keepalive 连续失败未进入统一 `renewal_health` 与续期异常提醒的问题；
+  - 修复版本更新入口本机模式不可用、NAS 无 Compose labels 容器识别与在线更新动作；Docker 构建关闭 GitHub Actions 缓存。
+- 应用宝设备 `qimei36` 画像风控加固（fork 修复）：
+  - 注册画像改为整机模板成套生成（CPU 插槽 / 主板 / BIOS / 内存 / 磁盘 / GPU / 系统匹配），消除 AMD CPU 配 Intel 主板、SATA 盘标记 NVMe、磁盘容量与型号不符、老平台配 Windows 11 等矛盾组合；
+  - 订阅 `type=5` 心跳属性帧改为复用同一份 `buildAppstoreQimeiProfileData(guid)`，CPU 型号、核心数、物理内存、磁盘容量、显卡、系统版本、安装时间与 snowflake 登记画像保持一致，不再出现两套硬件；
+  - 网卡 MAC 使用真实 OUI 前缀并校验去重；系统 UUID 与 SMBIOS UUID 同源；卷 GUID 改为标准 `\\?\Volume{guid}\` 格式；
+  - BIOS 日期 → 系统安装 → 事件日志 / k 时间戳 / 最近启动时间保持先后顺序并统一 UTC+8 格式化，不再出现事件早于系统安装；
+  - 主机名按 guid 随机生成 `DESKTOP-XXXXXXX`，减少多账号硬件画像重复聚集；
+  - 签发请求代理配置非法时直接报错，不再静默回退服务器直连；校验 snowflake 返回的 guid 回显；
+  - 新增 `internal/qr/qimei_risk_test.go` 覆盖画像自洽性、属性帧一致性、主机名唯一性、代理失败关闭与 guid 回显校验。
+
 ## v0.3.30（fork） - 2026-12-25（同步上游 v0.3.24–v0.3.29）
 
 - 合并上游 [525815266/YYB-Go-Enhanced](https://github.com/525815266/YYB-Go-Enhanced) `v0.3.24`–`v0.3.29` 全部更新（另含脚本提交 `95183fc`）：
