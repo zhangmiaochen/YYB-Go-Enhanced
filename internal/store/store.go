@@ -193,6 +193,7 @@ type AccountPublic struct {
 	FleetPrimaryID         *int64            `json:"fleet_primary_id"`
 	ID                     int64             `json:"id"`
 	OpenID                 string            `json:"openid"`
+	ChannelOpenID          string            `json:"channel_openid,omitempty"`
 	UIN                    *int64            `json:"uin"`
 	Alias                  *string           `json:"alias"`
 	Nickname               *string           `json:"nickname"`
@@ -987,13 +988,42 @@ func (db *DB) SetAccountStatus(ctx context.Context, id int64, status string) err
 }
 
 func (db *DB) DeleteAccount(ctx context.Context, id int64) error {
+	return db.deleteAccount(ctx, id, nil)
+}
+
+// DeleteAccountIfUnchanged protects a rescan or a reused ID while an external
+// panel was being contacted. Check and delete in the same SQLite transaction.
+func (db *DB) DeleteAccountIfUnchanged(ctx context.Context, expected *WechatAccount) error {
+	if expected == nil {
+		return ErrAccountAuthorizationChanged
+	}
+	return db.deleteAccount(ctx, expected.ID, expected)
+}
+
+func (db *DB) deleteAccount(ctx context.Context, id int64, expected *WechatAccount) error {
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = deleteAccountRow(ctx, tx, id); err != nil {
+	if expected != nil {
+		var ok int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM wechat_accounts WHERE id=? AND openid=? AND created_at=?
+			AND credentials IS ? AND login_buffer=? AND status IS ? AND fleet_primary_id IS ?`,
+			id, expected.OpenID, expected.CreatedAt, expected.credentialJSON, expected.LoginBuffer, expected.Status, expected.FleetPrimaryID).Scan(&ok)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAccountAuthorizationChanged
+		}
+		if err != nil {
+			return err
+		}
+	}
+	deleted, err := deleteAccountRow(ctx, tx, id)
+	if err != nil {
 		return err
+	}
+	if !deleted {
+		return sql.ErrNoRows
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM app_settings WHERE key=?", accountReferenceKey(id)); err != nil {
 		return err
@@ -1015,7 +1045,11 @@ func deleteAccountRow(ctx context.Context, tx *sql.Tx, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if affected, _ := result.RowsAffected(); affected != 1 {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected != 1 {
 		return false, nil
 	}
 	return true, repairFleetAfterDelete(ctx, tx, id, formerPrimary)
@@ -1198,6 +1232,7 @@ func (a *WechatAccount) ScanProduct() string {
 
 func (a *WechatAccount) Public() AccountPublic {
 	product := a.ScanProduct()
+	var channelOpenID string
 	var refreshTokenObservedAt *int64
 	rescanRecommended := a.SessionOnly()
 	var credentialExpiresAt *int64
@@ -1225,7 +1260,11 @@ func (a *WechatAccount) Public() AccountPublic {
 	if product == "qbbrowser" {
 		var qb qbbrowser.Credentials
 		raw, _ := json.Marshal(a.Credentials["qbbrowser"])
-		_ = json.Unmarshal(raw, &qb)
+		// Old imports can use a machine ID after the prefix. Only show an
+		// actual channel OpenID that belongs to this account reference.
+		if json.Unmarshal(raw, &qb) == nil && strings.TrimSpace(qb.OpenID) != "" && qb.Identity() == a.OpenID {
+			channelOpenID = qb.OpenID
+		}
 		// Native WXAuth has an upstream expiry; historical ctk-only imports
 		// do not. Neither has a verified 30-day authorization lifetime.
 		credentialExpiresAtValue, credentialExpiresIn = int64Credential(a.Credentials, "expires_at"), int64Credential(a.Credentials, "expires_in")
@@ -1254,6 +1293,7 @@ func (a *WechatAccount) Public() AccountPublic {
 		FleetPrimaryID:         a.FleetPrimaryID,
 		ID:                     a.ID,
 		OpenID:                 a.OpenID,
+		ChannelOpenID:          channelOpenID,
 		UIN:                    a.UIN,
 		Alias:                  a.Alias,
 		Nickname:               a.Nickname,

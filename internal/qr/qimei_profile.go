@@ -49,6 +49,13 @@ package qr
 // 响应 protobuf：field 1 = qimei36（36 位十六进制，PC 型第 25-28 位为
 // "3000"），field 2 = guid 回显（请求头 1.10 填 guid 时服务端完成绑定），
 // field 3 = 56 位十六进制设备令牌。
+//
+// 画像策略（fork 风控加固）：
+//   - 使用整机配置模板，CPU/主板/BIOS/内存/磁盘/GPU/系统成套匹配，不再让互斥字段独立随机；
+//   - 同一 guid 的注册画像与订阅 type=5 属性帧共用同一份 qimeiDeviceProfile，硬件信息一致；
+//   - 网卡 MAC 使用真实 OUI 前缀，UUID/SMBIOS UUID 同源，卷 GUID 使用标准格式；
+//   - 事件日志、k 时间戳、最后启动时间均落在系统安装之后，BIOS 日期不晚于安装时间；
+//   - 主机名按 guid 随机生成，扩大硬件/系统组合熵，避免多账号共用固定画像池结果。
 
 import (
 	"context"
@@ -58,6 +65,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -148,8 +156,197 @@ func qimeiFieldByNum(fields []qimeiPBField, num int) (qimeiPBField, bool) {
 }
 
 // ---------------------------------------------------------------------------
-// 画像构造（按 guid 确定性生成：同账号重签画像稳定，服务端返回同一 qimei36）
+// 整机硬件模板与画像数据
 // ---------------------------------------------------------------------------
+
+type qimeiCPUModel struct {
+	Brand   string
+	Name    string
+	Family  string
+	Model   string
+	Feature string
+	Vendor  string
+	Socket  string
+	Cores   int
+	Threads int
+}
+
+type qimeiDiskModel struct {
+	Name     string
+	Firmware string
+	Bus      string
+	Bytes    int64
+}
+
+type qimeiGPUModel struct {
+	Name   string
+	Vendor string
+	PCI    string
+}
+
+type qimeiBoardTemplate struct {
+	Manufacturer string
+	BoardVendor  string
+	BoardProduct string
+	Socket       string
+	BIOSVendor   string
+	BIOSVersion  string
+	BIOSYear     int
+	BIOSMonth    time.Month
+	BIOSDay      int
+}
+
+type qimeiOSModel struct {
+	Name  string
+	Build string
+	Win11 bool
+}
+
+type qimeiAdapterTemplate struct {
+	Name string
+	Type int
+	OUIs []string
+}
+
+var qimeiBoards = []qimeiBoardTemplate{
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "PRIME B760M-A D4", "LGA1700", "American Megatrends Inc.", "1836", 2025, time.April, 16},
+	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "PRO B760M-P DDR4", "LGA1700", "American Megatrends Inc.", "1.30", 2025, time.August, 12},
+	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "Z790 AORUS ELITE AX", "LGA1700", "American Megatrends Inc.", "F12", 2025, time.June, 3},
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "PRIME H610M-K D4", "LGA1700", "American Megatrends Inc.", "2801", 2024, time.May, 21},
+	{"ASRock", "ASRock", "B660M Pro RS", "LGA1700", "American Megatrends Inc.", "12.03", 2024, time.September, 18},
+	{"Colorful", "Colorful", "BATTLE-AX B760M-PLUS", "LGA1700", "American Megatrends Inc.", "5.17", 2025, time.March, 6},
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "TUF GAMING B550-PLUS", "AM4", "American Megatrends Inc.", "3404", 2024, time.November, 12},
+	{"ASRock", "ASRock", "B550M Steel Legend", "AM4", "American Megatrends Inc.", "P3.40", 2024, time.August, 8},
+	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "B450M-A PRO MAX", "AM4", "American Megatrends Inc.", "7C52v3D", 2023, time.October, 19},
+	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "X570 AORUS ELITE", "AM4", "American Megatrends Inc.", "F38", 2024, time.March, 22},
+	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "MAG B650 TOMAHAWK WIFI", "AM5", "American Megatrends Inc.", "7D75v1C", 2025, time.June, 10},
+	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "B650M DS3H", "AM5", "American Megatrends Inc.", "F22", 2025, time.September, 5},
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "ROG STRIX B650E-F GAMING WIFI", "AM5", "American Megatrends Inc.", "2613", 2025, time.December, 2},
+	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "B560M PRO-VDH WIFI", "LGA1200", "American Megatrends Inc.", "7D18vA9", 2023, time.May, 16},
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "PRIME B365M-A", "LGA1151", "American Megatrends Inc.", "2208", 2022, time.November, 25},
+	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "B365M DS3H", "LGA1151", "American Megatrends Inc.", "F10", 2023, time.February, 14},
+}
+
+var qimeiCPUsBySocket = map[string][]qimeiCPUModel{
+	"LGA1700": {
+		{"Intel64 Family 6 Model 151 Stepping 5, GenuineIntel", "12th Gen Intel(R) Core(TM) i5-12400F", "6", "9705", "BFEBFBFF00090675", "Intel", "LGA1700", 6, 12},
+		{"Intel64 Family 6 Model 186 Stepping 3, GenuineIntel", "13th Gen Intel(R) Core(TM) i5-13400", "6", "ba03", "BFEBFBFF000B06A3", "Intel", "LGA1700", 10, 16},
+		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "13th Gen Intel(R) Core(TM) i7-13700K", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 16, 24},
+		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "13th Gen Intel(R) Core(TM) i5-13600KF", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 14, 20},
+		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "14th Gen Intel(R) Core(TM) i7-14700K", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 20, 28},
+		{"Intel64 Family 6 Model 198 Stepping 2, GenuineIntel", "14th Gen Intel(R) Core(TM) i5-14600KF", "6", "c602", "BFEBFBFF000C0672", "Intel", "LGA1700", 14, 20},
+		{"Intel64 Family 6 Model 151 Stepping 5, GenuineIntel", "12th Gen Intel(R) Core(TM) i3-12100F", "6", "9705", "BFEBFBFF00090675", "Intel", "LGA1700", 4, 8},
+	},
+	"AM4": {
+		{"AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD", "AMD Ryzen 5 5600X 6-Core Processor", "25", "2102", "178BFBFF00A20F10", "AMD", "AM4", 6, 12},
+		{"AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD", "AMD Ryzen 5 5600 6-Core Processor", "25", "2102", "178BFBFF00A20F10", "AMD", "AM4", 6, 12},
+		{"AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD", "AMD Ryzen 7 5700X 8-Core Processor", "25", "5000", "178BFBFF00A20F10", "AMD", "AM4", 8, 16},
+		{"AMD64 Family 23 Model 113 Stepping 0, AuthenticAMD", "AMD Ryzen 5 3600 6-Core Processor", "23", "7100", "178BFBFF00870F10", "AMD", "AM4", 6, 12},
+	},
+	"AM5": {
+		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 5 7600 6-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 6, 12},
+		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 5 7500F 6-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 6, 12},
+		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 7 7700X 8-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 8, 16},
+		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 7 7800X3D 8-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 8, 16},
+	},
+	"LGA1200": {
+		{"Intel64 Family 6 Model 167 Stepping 1, GenuineIntel", "11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz", "6", "a701", "BFEBFBFF000A0671", "Intel", "LGA1200", 6, 12},
+		{"Intel64 Family 6 Model 165 Stepping 5, GenuineIntel", "Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz", "6", "a505", "BFEBFBFF000A0655", "Intel", "LGA1200", 6, 12},
+		{"Intel64 Family 6 Model 165 Stepping 3, GenuineIntel", "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz", "6", "a503", "BFEBFBFF000A0653", "Intel", "LGA1200", 8, 16},
+	},
+	"LGA1151": {
+		{"Intel64 Family 6 Model 158 Stepping 10, GenuineIntel", "Intel(R) Core(TM) i7-9700 CPU @ 3.00GHz", "6", "9e0a", "BFEBFBFF000906EA", "Intel", "LGA1151", 8, 8},
+		{"Intel64 Family 6 Model 158 Stepping 10, GenuineIntel", "Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz", "6", "9e0a", "BFEBFBFF000906EA", "Intel", "LGA1151", 6, 6},
+	},
+}
+
+var qimeiDiskPool = []qimeiDiskModel{
+	{"Samsung SSD 980 PRO 1TB", "5B2QGXA7", "NVMe", 1000204886016},
+	{"Samsung SSD 970 EVO Plus 500GB", "2B2QEXM7", "NVMe", 500107862016},
+	{"KIOXIA EXCERIA NVMe SSD 512GB", "AGHA4101", "NVMe", 512110190592},
+	{"SK hynix BC711 NVMe 1TB", "H5018B10", "NVMe", 1024209543168},
+	{"WDC WD10EZEX-08WN4A0", "01.01A01", "SATA", 1000204886016},
+	{"Seagate ST1000DM010-2EP102", "CC43", "SATA", 1000204886016},
+	{"Kingston SA400S37240G", "SBFK25D1", "SATA", 240057409536},
+	{"SanDisk SDSSDA-1T00", "411100RL", "SATA", 1000204886016},
+	{"Crucial MX500 500GB", "M3CR045", "SATA", 500107862016},
+	{"WDC WD40EZAZ-00SF3B0", "80.00A80", "SATA", 4000787030016},
+}
+
+var qimeiGPUPool = []qimeiGPUModel{
+	{"Intel(R) UHD Graphics 770", "Intel", `PCI\VEN_8086&DEV_A780&SUBSYS_88821043&REV_04`},
+	{"NVIDIA GeForce RTX 4060", "NVIDIA", `PCI\VEN_10DE&DEV_2882&SUBSYS_40601849&REV_A1`},
+	{"AMD Radeon(TM) Graphics", "AMD", `PCI\VEN_1002&DEV_1638&SUBSYS_16381002&REV_C6`},
+	{"NVIDIA GeForce GTX 1660 SUPER", "NVIDIA", `PCI\VEN_10DE&DEV_21C4&SUBSYS_37071458&REV_A1`},
+	{"NVIDIA GeForce RTX 3060", "NVIDIA", `PCI\VEN_10DE&DEV_2504&SUBSYS_39761462&REV_A1`},
+	{"NVIDIA GeForce GTX 1650", "NVIDIA", `PCI\VEN_10DE&DEV_1F82&SUBSYS_1F8210DE&REV_A1`},
+	{"AMD Radeon RX 6600", "AMD", `PCI\VEN_1002&DEV_73FF&SUBSYS_73FF1DA2&REV_C7`},
+}
+
+var qimeiOSPool = []qimeiOSModel{
+	{"Windows 10 Pro", "10.0.19045", false},
+	{"Windows 10 Home", "10.0.19045", false},
+	{"Windows 10 Pro", "10.0.19044", false},
+	{"Windows 11 Pro", "10.0.22631", true},
+	{"Windows 11 Home", "10.0.22000", true},
+	{"Windows 11 Pro", "10.0.26100", true},
+	{"Windows 11 Home", "10.0.26100", true},
+}
+
+var qimeiAdapterPool = []qimeiAdapterTemplate{
+	{"Intel(R) Ethernet Controller I226-V", 6, []string{"001B21", "3C970E", "7CD30A"}},
+	{"Realtek PCIe GbE Family Controller", 6, []string{"00E04C", "4CEDFB", "1C6F65"}},
+	{"Intel(R) Wi-Fi 6E AX211 160MHz", 71, []string{"7CD30A", "3C970E", "34C9F0"}},
+	{"Realtek 8822CE Wireless LAN 802.11ac PCI-E NIC", 71, []string{"00E04C", "4C8FA7"}},
+	{"Intel(R) Wi-Fi 6 AX201 160MHz", 71, []string{"7CD30A", "3C970E"}},
+}
+
+var qimeiResolutionPool = []string{"2560x1440", "1920x1080", "3840x2160", "2560x1080"}
+var qimeiChromePool = []string{"159.0.8154.59", "131.0.6778.86", "138.0.7204.97"}
+var qimeiEdgePool = []string{"159.0.4402.55", "131.0.2903.112", "138.0.3351.83"}
+
+var qimeiSerialPlaceholders = []string{
+	"System Serial Number", "To be filled by O.E.M.", "Default string", "None",
+}
+
+var qimeiLANPrefixes = []string{"192.168.0.", "192.168.1.", "192.168.31.", "192.168.50.", "10.0.0."}
+
+// qimeiReferenceUnix 是画像时间线的固定参照点（2026-12-01 UTC），
+// 保证生成结果与运行机器的系统时间/时区无关。
+var qimeiReferenceUnix = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Unix()
+
+var qimeiCST = time.FixedZone("CST", 8*3600)
+
+const qimeiHostnameChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+type qimeiDeviceProfile struct {
+	GUID         string
+	Hostname     string
+	Manufacturer string
+	Board        qimeiBoardTemplate
+	CPU          qimeiCPUModel
+	Disk         qimeiDiskModel
+	GPU          qimeiGPUModel
+	OS           qimeiOSModel
+	MemoryGB     int
+	FirstMAC     string
+	Adapters     []string
+	BIOSUnix     int64
+	InstallUnix  int64
+	LastBootUnix int64
+	Events       []string
+	KStamps      []string
+	MachineGUID  string
+	SystemUUID   string
+	SMBIOSUUID   string
+	VolumeGUID   string
+	ProductID    string
+	Serial       string
+	Resolution   string
+	ChromeVer    string
+	EdgeVer      string
+	LANIP        string
+}
 
 func qimeiGuidSeed(guid string) int64 {
 	sum := sha256.Sum256([]byte("yyb:qimei-profile:" + strings.ToLower(guid)))
@@ -162,89 +359,6 @@ func qimeiRandHex(rng *rand.Rand, nBytes int) string {
 		b[i] = byte(rng.Intn(256))
 	}
 	return hex.EncodeToString(b)
-}
-
-type qimeiCPUModel struct {
-	Brand, Name, Family, Model, Feature string
-}
-
-var qimeiCPUPool = []qimeiCPUModel{
-	{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "13th Gen Intel(R) Core(TM) i7-13700K", "6", "b701", "BFEBFBFF000B0671"},
-	{"Intel64 Family 6 Model 186 Stepping 3, GenuineIntel", "13th Gen Intel(R) Core(TM) i5-13400", "6", "b903", "BFEBFBFF000B0671"},
-	{"Intel64 Family 6 Model 158 Stepping 10, GenuineIntel", "Intel(R) Core(TM) i7-9700 CPU @ 3.00GHz", "6", "9e0a", "BFEBFBFF000906EA"},
-	{"Intel64 Family 6 Model 167 Stepping 1, GenuineIntel", "11th Gen Intel(R) Core(TM) i5-11400F", "6", "a701", "BFEBFBFF000A0671"},
-	{"AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD", "AMD Ryzen 5 5600X 6-Core Processor", "25", "2102", "178BFBFF00A20F10"},
-	{"AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD", "AMD Ryzen 7 5700X 8-Core Processor", "25", "5000", "178BFBFF00A20F10"},
-}
-
-var qimeiManufacturerPool = []string{
-	"ASUS", "ASUSTeK COMPUTER INC.", "Gigabyte Technology Co., Ltd.",
-	"Micro-Star International Co., Ltd.", "ASRock", "Colorful",
-}
-
-var qimeiBoardPool = []struct{ Vendor, Product string }{
-	{"ASUS", "System Product Name"},
-	{"ASUSTeK COMPUTER INC.", "PRIME B760M-A D4"},
-	{"Gigabyte Technology Co., Ltd.", "B650M DS3H"},
-	{"Micro-Star International Co., Ltd.", "PRO B760M-P DDR4"},
-	{"ASRock", "B550M Steel Legend"},
-}
-
-var qimeiBIOSPool = []struct{ Vendor, Version, Date string }{
-	{"American Megatrends Inc.", "1836", "04/16/2026"},
-	{"American Megatrends Inc.", "3602", "09/07/2025"},
-	{"American Megatrends Inc.", "2423", "02/11/2026"},
-	{"Insyde Corp.", "1.13.0", "07/22/2025"},
-}
-
-var qimeiOSPool = []string{
-	"Windows Windows 10 Pro,level 10.0.26300",
-	"Windows Windows 10 Home,level 10.0.19045",
-	"Windows Windows 11 Pro,level 10.0.22631",
-	"Windows Windows 11 Home,level 10.0.22000",
-}
-
-type qimeiDiskModel struct{ Name, Firmware string }
-
-var qimeiDiskPool = []qimeiDiskModel{
-	{"Samsung SSD 980 PRO 1TB", "5B2QGXA7"},
-	{"WDC WD10EZEX-08WN4A0", "01.01A01"},
-	{"KIOXIA EXCERIA NVMe SSD 512GB", "AGHA4101"},
-	{"Kingston SA400S37240G", "SBFK25D1"},
-	{"HFM001GD3JX016N", "H5018B10"},
-	{"SanDisk SDSSDA-1T00", "411100RL"},
-}
-
-type qimeiGPUModel struct{ Name, PCI string }
-
-var qimeiGPUPool = []qimeiGPUModel{
-	{"Intel(R) UHD Graphics 770", `PCI\VEN_8086&DEV_A780&SUBSYS_88821043&REV_04`},
-	{"NVIDIA GeForce RTX 4060", `PCI\VEN_10DE&DEV_2882&SUBSYS_40601849&REV_A1`},
-	{"AMD Radeon(TM) Graphics", `PCI\VEN_1002&DEV_1638&SUBSYS_16381002&REV_C6`},
-	{"NVIDIA GeForce GTX 1660 SUPER", `PCI\VEN_10DE&DEV_21C4&SUBSYS_37071458&REV_A1`},
-}
-
-var qimeiResolutionPool = []string{"2560x1440", "1920x1080", "3840x2160", "2560x1080"}
-var qimeiChromePool = []string{"159.0.8154.59", "131.0.6778.86", "138.0.7204.97"}
-var qimeiEdgePool = []string{"159.0.4402.55", "131.0.2903.112", "138.0.3351.83"}
-
-var qimeiAdapterPool = []struct {
-	Name string
-	Type int
-}{
-	{"Intel(R) Ethernet Controller I226-V", 6},
-	{"Realtek PCIe GbE Family Controller", 6},
-	{"Intel(R) Wi-Fi 6E AX211 160MHz", 71},
-	{"Bluetooth Device (Personal Area Network)", 6},
-	{"Tailscale Tunnel", 53},
-	{"VMware Virtual Ethernet Adapter for VMnet1", 6},
-	{"Microsoft Wi-Fi Direct Virtual Adapter", 71},
-}
-
-var qimeiHostnames = []string{"32652", "DESKTOP-8F2K1QA", "DESKTOP-J41LM7C", "LAPTOP-VN08T3R"}
-
-var qimeiSerialPlaceholders = []string{
-	"System Serial Number", "To be filled by O.E.M.", "Default string",
 }
 
 func qimeiPick[T any](rng *rand.Rand, pool []T) T {
@@ -265,77 +379,172 @@ func qimeiUUID(rng *rand.Rand, upper bool) string {
 	return s
 }
 
+func qimeiMAC(rng *rand.Rand, oui string) string {
+	oui = strings.ToLower(oui)
+	tail := make([]byte, 3)
+	for i := range tail {
+		tail[i] = byte(rng.Intn(256))
+	}
+	return oui + hex.EncodeToString(tail)
+}
+
+func qimeiFormatCST(sec int64) string {
+	return time.Unix(sec, 0).In(qimeiCST).Format("2006-01-02 15:04:05")
+}
+
+// buildAppstoreQimeiProfileData 按 guid 确定性生成一套完整且自洽的 PC 设备画像。
+// 注册 protobuf 与订阅 type=5 属性帧共用这份数据，避免出现两套硬件。
+func buildAppstoreQimeiProfileData(guid string) qimeiDeviceProfile {
+	guid = strings.ToLower(guid)
+	rng := rand.New(rand.NewSource(qimeiGuidSeed(guid)))
+
+	board := qimeiPick(rng, qimeiBoards)
+	cpu := qimeiPick(rng, qimeiCPUsBySocket[board.Socket])
+	disk := qimeiPick(rng, qimeiDiskPool)
+	gpu := qimeiPick(rng, qimeiGPUPool)
+
+	// 系统版本与平台年代匹配：老平台（LGA1151 / LGA1200）只配 Windows 10。
+	osChoices := make([]qimeiOSModel, 0, len(qimeiOSPool))
+	for _, os := range qimeiOSPool {
+		if (board.Socket == "LGA1151" || board.Socket == "LGA1200") && os.Win11 {
+			continue
+		}
+		osChoices = append(osChoices, os)
+	}
+	osModel := qimeiPick(rng, osChoices)
+
+	memOptions := []int{8, 16, 16, 32}
+	if cpu.Cores >= 8 {
+		memOptions = []int{16, 32, 32, 64}
+	}
+	memoryGB := qimeiPick(rng, memOptions)
+
+	hostname := "DESKTOP-"
+	var hb [7]byte
+	for i := range hb {
+		hb[i] = qimeiHostnameChars[rng.Intn(len(qimeiHostnameChars))]
+	}
+	hostname += string(hb[:])
+
+	// 网卡：首网卡固定为物理以太网，其余网卡名称不重复，MAC 使用对应厂商 OUI。
+	firstAdapter := qimeiAdapterPool[rng.Intn(2)]
+	firstMAC := qimeiMAC(rng, qimeiPick(rng, firstAdapter.OUIs))
+	adapters := []string{fmt.Sprintf("%s,%d,%s", firstAdapter.Name, firstAdapter.Type, firstMAC)}
+	usedNames := map[string]bool{firstAdapter.Name: true}
+	nExtra := 1 + rng.Intn(2)
+	if rng.Intn(2) == 0 {
+		nExtra++
+	}
+	for i := 0; i < nExtra; i++ {
+		idx := 2 + rng.Intn(len(qimeiAdapterPool)-2)
+		a := qimeiAdapterPool[idx]
+		if usedNames[a.Name] {
+			continue
+		}
+		usedNames[a.Name] = true
+		mac := qimeiMAC(rng, qimeiPick(rng, a.OUIs))
+		adapters = append(adapters, fmt.Sprintf("%s,%d,%s", a.Name, a.Type, mac))
+	}
+
+	// 时间线：BIOS 发布日期 → 系统安装 → 事件日志/k 时间戳/最近启动，全部保持在
+	// 固定参照时间之前且先后顺序合理。
+	biosUnix := time.Date(board.BIOSYear, board.BIOSMonth, board.BIOSDay, 0, 0, 0, 0, time.UTC).Unix()
+	installUnix := biosUnix + 24*3600 + int64(rng.Intn(240*24*3600))
+	maxInstall := qimeiReferenceUnix - 5*86400
+	if installUnix > maxInstall {
+		installUnix = maxInstall
+	}
+	if installUnix < biosUnix+24*3600 {
+		installUnix = biosUnix + 24*3600
+	}
+	lastBootUnix := installUnix + 3600 + int64(rng.Intn(30*24*3600))
+	if lastBootUnix > qimeiReferenceUnix-3600 {
+		lastBootUnix = qimeiReferenceUnix - 3600
+	}
+
+	eventIDs := []int{43, 19, 7024, 7040, 6005, 6006, 1074}
+	var events []string
+	for i := 0; i < 4+rng.Intn(3); i++ {
+		id := eventIDs[rng.Intn(len(eventIDs))]
+		sec := installUnix + 3600 + int64(rng.Intn(150*24*3600))
+		if sec > qimeiReferenceUnix-3600 {
+			sec = qimeiReferenceUnix - 3600
+		}
+		events = append(events, fmt.Sprintf("%d,%s", id, qimeiFormatCST(sec)))
+	}
+	var ks []string
+	for i := 1; i <= 6; i++ {
+		sec := installUnix + int64(rng.Intn(120*24*3600))
+		if sec > qimeiReferenceUnix-3600 {
+			sec = qimeiReferenceUnix - 3600
+		}
+		ks = append(ks, fmt.Sprintf("k%d:%d", i, sec))
+	}
+
+	// UUID / 卷 GUID：系统 UUID 与 SMBIOS UUID 同源，卷 GUID 使用标准格式。
+	sysUUID := qimeiUUID(rng, true)
+	machineGUID := qimeiUUID(rng, false)
+	volumeGUID := `\\?\Volume{` + strings.ToLower(qimeiUUID(rng, false)) + `}\`
+
+	return qimeiDeviceProfile{
+		GUID:         guid,
+		Hostname:     hostname,
+		Manufacturer: board.Manufacturer,
+		Board:        board,
+		CPU:          cpu,
+		Disk:         disk,
+		GPU:          gpu,
+		OS:           osModel,
+		MemoryGB:     memoryGB,
+		FirstMAC:     firstMAC,
+		Adapters:     adapters,
+		BIOSUnix:     biosUnix,
+		InstallUnix:  installUnix,
+		LastBootUnix: lastBootUnix,
+		Events:       events,
+		KStamps:      ks,
+		MachineGUID:  machineGUID,
+		SystemUUID:   sysUUID,
+		SMBIOSUUID:   sysUUID,
+		VolumeGUID:   volumeGUID,
+		ProductID: fmt.Sprintf("%05d-%05d-%05d-AA%03d",
+			30000+rng.Intn(9999), rng.Intn(100000), rng.Intn(100000), rng.Intn(1000)),
+		Serial:     qimeiPick(rng, qimeiSerialPlaceholders),
+		Resolution: qimeiPick(rng, qimeiResolutionPool),
+		ChromeVer:  qimeiPick(rng, qimeiChromePool),
+		EdgeVer:    qimeiPick(rng, qimeiEdgePool),
+		LANIP:      qimeiPick(rng, qimeiLANPrefixes) + fmt.Sprintf("%d", 2+rng.Intn(250)),
+	}
+}
+
 // buildAppstoreQimeiProfile 生成 cpt=1 注册明文 protobuf。画像字段由 guid
 // 确定性生成（时间戳字段除外），同一账号重签时画像字节稳定。
 func buildAppstoreQimeiProfile(guid string) []byte {
-	rng := rand.New(rand.NewSource(qimeiGuidSeed(guid)))
-	guid = strings.ToLower(guid)
+	p := buildAppstoreQimeiProfileData(guid)
+	// 使用独立 rng 生成头部随机后缀与浏览器遥测细节，保证与画像字段互不干扰。
+	rng := rand.New(rand.NewSource(qimeiGuidSeed(p.GUID) ^ 0x5bd1e995))
 
-	cpu := qimeiPick(rng, qimeiCPUPool)
-	board := qimeiPick(rng, qimeiBoardPool)
-	bios := qimeiPick(rng, qimeiBIOSPool)
-	disk := qimeiPick(rng, qimeiDiskPool)
-	gpu := qimeiPick(rng, qimeiGPUPool)
-	osDesc := qimeiPick(rng, qimeiOSPool)
-	manufacturer := qimeiPick(rng, qimeiManufacturerPool)
-	serial := qimeiPick(rng, qimeiSerialPlaceholders)
-	resolution := qimeiPick(rng, qimeiResolutionPool)
-
-	// 首网卡 MAC（12 位十六进制），同时作为字段 20。
-	firstMAC := qimeiRandHex(rng, 6)
-	var adapters []string
-	adapters = append(adapters, fmt.Sprintf("%s,%d,%s", qimeiAdapterPool[rng.Intn(2)].Name, 6, firstMAC))
-	nExtra := 2 + rng.Intn(3)
-	used := map[string]bool{qimeiAdapterPool[rng.Intn(2)].Name: true}
-	for i := 0; i < nExtra; i++ {
-		a := qimeiPick(rng, qimeiAdapterPool)
-		if used[a.Name] {
-			continue
-		}
-		used[a.Name] = true
-		adapters = append(adapters, fmt.Sprintf("%s,%d,%s", a.Name, a.Type, qimeiRandHex(rng, 6)))
-	}
-
-	// 事件日志摘要：id,timestamp;…（确定性时间戳，epoch 基准 2024 年起）。
-	baseSec := int64(1711956367) // 2024-04-01 前后
-	var evs []string
-	for i := 0; i < 4+rng.Intn(3); i++ {
-		id := []int{43, 19, 7024, 7040, 6005, 6006, 1074}[rng.Intn(7)]
-		sec := baseSec + int64(rng.Intn(90*24*3600))
-		evs = append(evs, fmt.Sprintf("%d,%s", id, time.Unix(sec, 0).Format("2006-01-02 15:04:05")))
-	}
-
-	// k1-k6 时间戳（确定性）。
-	var ks []string
-	for i := 1; i <= 6; i++ {
-		ks = append(ks, fmt.Sprintf("k%d:%d", i, baseSec+int64(rng.Intn(30*24*3600))))
-	}
-
-	// 字段 50：浏览器/GPU 遥测 JSON（map 序列化按键排序，与真实抓包一致）。
 	fifty := map[string]any{
 		"edgeid": strings.ToUpper(qimeiRandHex(rng, 16)),
-		"gpudn":  gpu.Name,
-		"gpupci": gpu.PCI,
+		"gpudn":  p.GPU.Name,
+		"gpupci": p.GPU.PCI,
 		"ov":     "5.1.4.3",
-		"war":    resolution,
-		"wcv":    qimeiPick(rng, qimeiChromePool),
+		"war":    p.Resolution,
+		"wcv":    p.ChromeVer,
 		"wdl":    []int{45056, 65536, 24576}[rng.Intn(3)],
-		"wev":    qimeiPick(rng, qimeiEdgePool),
-		"wlr":    resolution,
+		"wev":    p.EdgeVer,
+		"wlr":    p.Resolution,
 		"wlt":    1,
 		"wmc":    1,
 		"wnp":    []int{8, 16, 24}[rng.Intn(3)],
 		"wot":    0,
-		"wpr":    resolution,
+		"wpr":    p.Resolution,
 		"wul":    "zh-CN",
 	}
 	fiftyJSON, _ := json.Marshal(fifty)
 
-	physMem := []string{"17179869184", "34359738368", "68719476736"}[rng.Intn(3)]
-	diskBytes := []string{"500107862016", "1000204886016", "2000398934016"}[rng.Intn(3)]
-
-	installTime := time.Unix(baseSec+int64(rng.Intn(365*24*3600)), 0).Format("2006-01-02 15:04:05")
-	biosTime := time.Unix(baseSec+int64(rng.Intn(365*24*3600)), 0).Format("2006-01-02 15:04:05")
+	osDesc := fmt.Sprintf("Windows %s,level %s", p.OS.Name, p.OS.Build)
+	biosDate := fmt.Sprintf("%02d/%02d/%04d", int(p.Board.BIOSMonth), p.Board.BIOSDay, p.Board.BIOSYear)
 
 	var header []byte
 	header = qimeiAppendFieldVarint(header, 1, 1)
@@ -347,55 +556,55 @@ func buildAppstoreQimeiProfile(guid string) []byte {
 	header = qimeiAppendFieldString(header, 7, osDesc)
 	header = qimeiAppendFieldString(header, 8, "To be filled by O.E.M.")
 	header = qimeiAppendFieldString(header, 9, "")
-	header = qimeiAppendFieldString(header, 10, guid)
+	header = qimeiAppendFieldString(header, 10, p.GUID)
 	header = qimeiAppendFieldString(header, 11, "AndrowsStore.exe")
 	header = qimeiAppendFieldString(header, 12, "net_6")
 	header = qimeiAppendFieldVarint(header, 13, 1)
 
 	var pb []byte
-	pb = qimeiAppendFieldString(pb, 1, qimeiPick(rng, qimeiHostnames))
+	pb = qimeiAppendFieldString(pb, 1, p.Hostname)
 	pb = qimeiAppendFieldString(pb, 2, `C:\Program Files\Tencent\Androws\Application\5.10.8300.6980\AndrowsStore.exe`)
 	pb = qimeiAppendFieldString(pb, 3, "0")
-	pb = qimeiAppendFieldString(pb, 4, strings.ToUpper(qimeiRandHex(rng, 2)))
-	pb = qimeiAppendFieldString(pb, 5, manufacturer)
+	pb = qimeiAppendFieldString(pb, 4, p.Hostname)
+	pb = qimeiAppendFieldString(pb, 5, p.Manufacturer)
 	pb = qimeiAppendFieldString(pb, 6, "AMD64")
-	pb = qimeiAppendFieldString(pb, 7, cpu.Brand)
-	pb = qimeiAppendFieldString(pb, 8, cpu.Family)
-	pb = qimeiAppendFieldString(pb, 9, cpu.Model)
-	pb = qimeiAppendFieldString(pb, 10, installTime)
-	pb = qimeiAppendFieldString(pb, 11, board.Vendor)
-	pb = qimeiAppendFieldString(pb, 12, board.Product)
-	pb = qimeiAppendFieldString(pb, 13, bios.Vendor)
-	pb = qimeiAppendFieldString(pb, 14, bios.Version)
-	pb = qimeiAppendFieldString(pb, 15, bios.Date)
+	pb = qimeiAppendFieldString(pb, 7, p.CPU.Brand)
+	pb = qimeiAppendFieldString(pb, 8, p.CPU.Family)
+	pb = qimeiAppendFieldString(pb, 9, p.CPU.Model)
+	pb = qimeiAppendFieldString(pb, 10, qimeiFormatCST(p.InstallUnix))
+	pb = qimeiAppendFieldString(pb, 11, p.Board.BoardVendor)
+	pb = qimeiAppendFieldString(pb, 12, p.Board.BoardProduct)
+	pb = qimeiAppendFieldString(pb, 13, p.Board.BIOSVendor)
+	pb = qimeiAppendFieldString(pb, 14, p.Board.BIOSVersion)
+	pb = qimeiAppendFieldString(pb, 15, biosDate)
 	pb = qimeiAppendFieldString(pb, 16, "Chinese (Simplified) - US Keyboard;")
 	pb = qimeiAppendFieldString(pb, 17, "中国标准时间")
-	pb = qimeiAppendFieldString(pb, 18, physMem)
+	pb = qimeiAppendFieldString(pb, 18, fmt.Sprintf("%d", int64(p.MemoryGB)*1024*1024*1024))
 	pb = qimeiAppendFieldString(pb, 19, "140737488224256")
-	pb = qimeiAppendFieldString(pb, 20, firstMAC)
-	pb = qimeiAppendFieldString(pb, 21, fmt.Sprintf("%s_%s_%s_%s.", qimeiRandHex(rng, 2), qimeiRandHex(rng, 2), qimeiRandHex(rng, 2), qimeiRandHex(rng, 2)))
-	pb = qimeiAppendFieldString(pb, 22, disk.Name)
-	pb = qimeiAppendFieldString(pb, 23, disk.Firmware)
-	pb = qimeiAppendFieldString(pb, 24, cpu.Name)
-	pb = qimeiAppendFieldString(pb, 25, cpu.Feature)
-	pb = qimeiAppendFieldString(pb, 26, fmt.Sprintf("00%03d-%05d-%05d-AA%03d", rng.Intn(1000), rng.Intn(100000), rng.Intn(100000), rng.Intn(1000)))
-	pb = qimeiAppendFieldString(pb, 27, qimeiUUID(rng, false))
-	pb = qimeiAppendFieldString(pb, 28, qimeiUUID(rng, true))
-	pb = qimeiAppendFieldString(pb, 29, serial)
-	pb = qimeiAppendFieldString(pb, 30, qimeiUUID(rng, true))
+	pb = qimeiAppendFieldString(pb, 20, p.FirstMAC)
+	pb = qimeiAppendFieldString(pb, 21, p.VolumeGUID)
+	pb = qimeiAppendFieldString(pb, 22, p.Disk.Name)
+	pb = qimeiAppendFieldString(pb, 23, p.Disk.Firmware)
+	pb = qimeiAppendFieldString(pb, 24, p.CPU.Name)
+	pb = qimeiAppendFieldString(pb, 25, p.CPU.Feature)
+	pb = qimeiAppendFieldString(pb, 26, p.ProductID)
+	pb = qimeiAppendFieldString(pb, 27, p.MachineGUID)
+	pb = qimeiAppendFieldString(pb, 28, p.SystemUUID)
+	pb = qimeiAppendFieldString(pb, 29, p.Serial)
+	pb = qimeiAppendFieldString(pb, 30, p.SMBIOSUUID)
 	pb = qimeiAppendFieldString(pb, 32, strings.ToUpper(qimeiRandHex(rng, 16)))
 	pb = qimeiAppendFieldString(pb, 33, qimeiUUID(rng, true))
 	pb = qimeiAppendFieldString(pb, 34, qimeiUUID(rng, true))
-	pb = qimeiAppendFieldString(pb, 35, biosTime)
-	pb = qimeiAppendFieldString(pb, 36, strings.Join(evs, ";")+";")
+	pb = qimeiAppendFieldString(pb, 35, qimeiFormatCST(p.LastBootUnix))
+	pb = qimeiAppendFieldString(pb, 36, strings.Join(p.Events, ";")+";")
 	pb = qimeiAppendFieldString(pb, 38, "0")
 	pb = qimeiAppendFieldString(pb, 40, "0")
-	pb = qimeiAppendFieldString(pb, 41, diskBytes)
-	pb = qimeiAppendFieldString(pb, 42, strings.Join(adapters, ";")+";")
-	pb = qimeiAppendFieldString(pb, 43, "NVMe "+disk.Name)
+	pb = qimeiAppendFieldString(pb, 41, fmt.Sprintf("%d", p.Disk.Bytes))
+	pb = qimeiAppendFieldString(pb, 42, strings.Join(p.Adapters, ";")+";")
+	pb = qimeiAppendFieldString(pb, 43, p.Disk.Bus+" "+p.Disk.Name)
 	pb = qimeiAppendFieldString(pb, 44, fmt.Sprintf("%d", int64(100000000000000000)+rng.Int63n(89999999999999999)))
-	pb = qimeiAppendFieldString(pb, 45, strings.Join(ks, ";")+";")
-	pb = qimeiAppendFieldString(pb, 48, fmt.Sprintf("192.168.%d.%d", 0+rng.Intn(32), 2+rng.Intn(250)))
+	pb = qimeiAppendFieldString(pb, 45, strings.Join(p.KStamps, ";")+";")
+	pb = qimeiAppendFieldString(pb, 48, p.LANIP)
 	pb = qimeiAppendFieldVarint(pb, 49, 2)
 	pb = qimeiAppendFieldString(pb, 50, string(fiftyJSON))
 	pb = qimeiAppendFieldString(pb, 54, "{}")
@@ -468,6 +677,18 @@ func MintPCQimei36(ctx context.Context, guid string, client *http.Client) (*apps
 	return nil, fmt.Errorf("签发应用宝设备 qimei36 失败: %w", lastErr)
 }
 
+// verifyMintedGuidEcho 校验 snowflake 返回的 guid 回显与请求一致（空回显兼容旧网关）。
+func verifyMintedGuidEcho(guid, echoed string) error {
+	echoed = strings.TrimSpace(echoed)
+	if echoed == "" {
+		return nil
+	}
+	if !strings.EqualFold(echoed, guid) {
+		return fmt.Errorf("snowflake 返回 guid 不匹配: got %q want %s", shortGUID(echoed), shortGUID(guid))
+	}
+	return nil
+}
+
 func mintPCQimei36Once(ctx context.Context, guid string, client *http.Client) (*appstoreMintedQimei, error) {
 	req, err := buildQimeiCpt1(buildAppstoreQimeiProfile(guid))
 	if err != nil {
@@ -480,8 +701,11 @@ func mintPCQimei36Once(ctx context.Context, guid string, client *http.Client) (*
 	if resp.Code != 0 {
 		return nil, fmt.Errorf("snowflake 返回 code=%d", resp.Code)
 	}
-	q36, _, token, err := parseQimeiMintResponse(plain)
+	q36, echoedGUID, token, err := parseQimeiMintResponse(plain)
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyMintedGuidEcho(guid, echoedGUID); err != nil {
 		return nil, err
 	}
 	q36 = strings.ToLower(q36)
@@ -493,28 +717,34 @@ func mintPCQimei36Once(ctx context.Context, guid string, client *http.Client) (*
 
 // qimeiProxyHTTPClient 按账号代理配置构造签发请求使用的 HTTP 客户端。
 // 支持 http/http-connect 与 socks5/socks5h；无代理时返回 nil（走默认传输）。
-func qimeiProxyHTTPClient(proxyValue string, timeout time.Duration) *http.Client {
+// 配置了代理但格式非法时返回错误，绝不静默回退直连，避免从服务器出口暴露。
+func qimeiProxyHTTPClient(proxyValue string, timeout time.Duration) (*http.Client, error) {
 	proxyValue = strings.TrimSpace(proxyValue)
 	if proxyValue == "" {
-		return nil
+		return nil, nil
 	}
 	normalized, err := normalizeEnvSubscribeProxy(proxyValue)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("签发请求代理配置无效: %w", err)
 	}
 	normalized = strings.Replace(normalized, "http-connect://", "http://", 1)
 	normalized = strings.Replace(normalized, "socks5h://", "socks5://", 1)
 	proxyURL, err := url.Parse(normalized)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("签发请求代理地址无效: %w", err)
 	}
 	if timeout <= 0 {
 		timeout = appstoreRegisterTimeout
 	}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
-			Proxy: http.ProxyURL(proxyURL),
+			Proxy:                 http.ProxyURL(proxyURL),
+			DialContext:           dialer.DialContext,
+			ForceAttemptHTTP2:     true,
+			TLSHandshakeTimeout:   timeout,
+			ResponseHeaderTimeout: timeout,
 		},
-	}
+	}, nil
 }

@@ -2,7 +2,22 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
-## v0.3.30 - 2026-12-25（同步上游 v0.3.24–v0.3.29）
+## v0.3.31 - 2026-12-30（同步上游 v0.3.30 + 应用宝设备画像风控加固）
+
+- 同步上游 [525815266/YYB-Go-Enhanced](https://github.com/525815266/YYB-Go-Enhanced) `v0.3.30`（`95183fc..5dcd962`）：
+  - 修复失效账号删除问题（#205）：清理面板变量与专属任务时核对账号标记、跳过复用编号、校验青龙业务状态；删除失败补充运行日志并保留本地账号等待手工确认；
+  - 修复雷电 / QQ 浏览器 / 手游助手原生 keepalive 连续失败未进入统一 `renewal_health` 与续期异常提醒的问题；
+  - 修复版本更新入口本机模式不可用、NAS 无 Compose labels 容器识别与在线更新动作；Docker 构建关闭 GitHub Actions 缓存。
+- 应用宝设备 `qimei36` 画像风控加固（fork 修复）：
+  - 注册画像改为整机模板成套生成（CPU 插槽 / 主板 / BIOS / 内存 / 磁盘 / GPU / 系统匹配），消除 AMD CPU 配 Intel 主板、SATA 盘标记 NVMe、磁盘容量与型号不符、老平台配 Windows 11 等矛盾组合；
+  - 订阅 `type=5` 心跳属性帧改为复用同一份 `buildAppstoreQimeiProfileData(guid)`，CPU 型号、核心数、物理内存、磁盘容量、显卡、系统版本、安装时间与 snowflake 登记画像保持一致，不再出现两套硬件；
+  - 网卡 MAC 使用真实 OUI 前缀并校验去重；系统 UUID 与 SMBIOS UUID 同源；卷 GUID 改为标准 `\\?\Volume{guid}\` 格式；
+  - BIOS 日期 → 系统安装 → 事件日志 / k 时间戳 / 最近启动时间保持先后顺序并统一 UTC+8 格式化，不再出现事件早于系统安装；
+  - 主机名按 guid 随机生成 `DESKTOP-XXXXXXX`，减少多账号硬件画像重复聚集；
+  - 签发请求代理配置非法时直接报错，不再静默回退服务器直连；校验 snowflake 返回的 guid 回显；
+  - 新增 `internal/qr/qimei_risk_test.go` 覆盖画像自洽性、属性帧一致性、主机名唯一性、代理失败关闭与 guid 回显校验。
+
+## v0.3.30（fork） - 2026-12-25（同步上游 v0.3.24–v0.3.29）
 
 - 合并上游 [525815266/YYB-Go-Enhanced](https://github.com/525815266/YYB-Go-Enhanced) `v0.3.24`–`v0.3.29` 全部更新（另含脚本提交 `95183fc`）：
   - **应用宝设备标识升级（v0.3.25–v0.3.27）**：每个账号独立签发真实 PC 型 `qimei36`（snowflake `cpt=1`，类型段 `3000`），旧共享 / 派生 / 非 PC 值自动迁移；失效账号、跨渠道、多渠道更新或刚触发过回调 403 的旧设备不再复用；新增 `YYB_APPSTORE_QIMEI36` 等设备覆盖变量与 `source=env|bound|new` 来源日志。
@@ -13,6 +28,17 @@
 - Fork 维护说明：
   - fork 自有配置保持不变：多架构 Docker 自动构建（`ghcr.io/zhangmiaochen/yyb-go-enhanced`）、GitFlow、`compose.yaml` 默认镜像、`README.md`、`docs/fork-maintenance.md`、`scripts/sync-upstream.sh`；
   - 合并冲突仅涉及 `VERSION`、`Dockerfile`、`internal/version/version.go`、`CHANGELOG.md`，代码层与上游 `v0.3.23` 一致，直接采用上游新实现。
+
+## v0.3.30（上游） - 2026-12-29
+
+- 修复 #205 反馈的失效账号删除问题。手动标记失效并完成面板清理后会移除旧任务关联。删除时先核对专属任务的账号标记，跳过已不存在或已被其他任务复用的编号。青龙返回 HTTP 200 时也会校验业务状态。
+- 多渠道详情可直接删除选中的失效账号，确认框显示账号 ID 和渠道。标记失效按账号 ID 定位。删除时会复核账号是否已变化，保留同组其他账号。列表刷新失败会单独提示。
+- 删除失败时，运行日志在 `management.failed` 事件中补充账号、渠道和失败步骤。面板清理失败默认保留本地账号。管理员手工核对并清理面板变量和专属任务后，可在 5 分钟内再次确认仅删除该失效账号的本地记录。旧 ID 可能被复用，务必先清理面板引用。
+
+- 修复原生渠道后台会话续期失败只写运行日志、不进入统一续期健康状态的问题。雷电、QQ 浏览器和手游助手的 native keepalive 连续失败时现在会显示 `renewal_health: failing`，持续超过通知窗口会按续期异常推送；后续 native 会话恢复成功会清除该状态。该修复补齐状态与告警链路，不代表上游授权一定不会被撤销。
+- 修复版本更新入口在本机模式下被前端误判为不可用的问题；本机模式按单用户管理员处理，仍会要求 Docker 通过受限 maintenance agent 执行容器替换。
+- 将版本号从 `0.3.29` 递增到 `0.3.30`，确保主线提交后的镜像和已部署实例能被版本检查识别为可更新。
+- 兼容部分 NAS 面板按渲染配置创建、但不写 Compose labels 的现有容器：maintenance agent 现在只按 Compose 中的精确 `container_name` 回退识别，不再因 `docker compose ps` 找不到容器而拒绝更新。
 
 ## v0.3.29 - 2026-12-24
 

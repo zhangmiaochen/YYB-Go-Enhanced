@@ -3,9 +3,11 @@
 本仓库是 [525815266/YYB-Go-Enhanced](https://github.com/525815266/YYB-Go-Enhanced) 的 fork，
 定位是**持续同步上游新功能，同时维护自己的镜像构建、分支流程与文档**。
 
-- 当前版本：`v0.3.30`（= 上游 `v0.3.29` + fork 配置）
-- 上游自 `v0.3.23` 起包含应用宝 / 手游助手订阅长连接与心跳保活实现，`v0.3.24`–`v0.3.29`
-  继续补齐应用宝设备 `qimei36` 实签、失效设备复用防护、订阅对账、续期异常提醒等；fork 全部直接跟随上游。
+- 当前版本：`v0.3.31`（= 上游 `v0.3.30` + fork 风控加固与配置）
+- 上游自 `v0.3.23` 起包含应用宝 / 手游助手订阅长连接与心跳保活实现，`v0.3.24`–`v0.3.30`
+  继续补齐应用宝设备 `qimei36` 实签、失效设备复用防护、订阅对账、续期异常提醒、失效账号删除等；fork 跟随上游。
+- fork 在 `internal/qr/qimei_profile.go`、`qimei_mint.go`、`appstore_attribute.go` 做了应用宝设备画像风控加固
+  （整机模板、属性帧与注册画像同源、OUI/UUID/时间线一致、代理失败关闭、guid 回显校验），合并上游时需保留这些改动。
 - fork `v0.3.23` 初版自带的 `internal/qr/appstore_subscribe.go` 会话级订阅实现已在 `v0.3.24`
   合并上游时移除，统一使用上游 `internal/qr/appstore_subscription.go` 的双通道订阅守护实现。
 
@@ -38,6 +40,10 @@ git fetch upstream --no-tags
 | `Dockerfile` | 仅顶部多架构注释为 fork 新增，构建逻辑与上游一致 |
 | `CHANGELOG.md` | fork 版本条目在最上面（含上游对应版本说明） |
 | `VERSION` / `internal/version/version.go` / Dockerfile `ARG VERSION` | fork 版本号 |
+| `internal/qr/qimei_profile.go` | 应用宝设备画像整机模板（CPU/主板/磁盘/系统一致性、OUI/UUID/时间线） |
+| `internal/qr/appstore_attribute.go` | 订阅 type=5 属性帧复用 `buildAppstoreQimeiProfileData(guid)`，与注册画像同源 |
+| `internal/qr/qimei_mint.go` | 签发请求代理失败关闭（不静默直连）、guid 回显校验 |
+| `internal/qr/qimei_risk_test.go` | fork 风控加固回归测试 |
 
 除以上文件外，`internal/`、`cmd/`、`resource/`、`docs/` 其余内容都直接跟随上游，**尽量不要在
 这些路径堆积 fork 专属改动**，否则下次同步上游会反复冲突。
@@ -47,7 +53,7 @@ git fetch upstream --no-tags
 ```
 main      ──●──────────────●─────────  稳定版，每次合并/Tag 都自动构建多架构镜像
               \            /
-release/0.3.30 ●──●──────●           发布分支：版本号、CHANGELOG、fork 文档/配置
+release/0.3.31 ●──●──────●           发布分支：版本号、CHANGELOG、fork 文档/配置
                 \        /
 develop   ──●────●──●───●──────────    集成分支，新功能与上游同步先合到这里
               \  /
@@ -83,16 +89,16 @@ git push origin develop               # 触发 docker-publish，生成 :develop 
 ### 发版
 
 ```bash
-git checkout -b release/0.3.31 develop
+git checkout -b release/0.3.32 develop
 # 改 VERSION、Dockerfile 两处 ARG VERSION、internal/version/version.go、CHANGELOG.md
 # 同步更新 README 中的版本号与镜像标签
 go test ./...
-git commit -am "Release v0.3.31"
-git checkout main && git merge --no-ff release/0.3.31
-git tag -a v0.3.31 -m "v0.3.31"
+git commit -am "Release v0.3.32"
+git checkout main && git merge --no-ff release/0.3.32
+git tag -a v0.3.32 -m "v0.3.32"
 git push origin main --follow-tags    # 触发镜像 + 多平台二进制 + GitHub Release
-git checkout develop && git merge --no-ff release/0.3.31 && git push origin develop
-git branch -d release/0.3.31
+git checkout develop && git merge --no-ff release/0.3.32 && git push origin develop
+git branch -d release/0.3.32
 ```
 
 ### 紧急修复
@@ -101,12 +107,12 @@ git branch -d release/0.3.31
 git checkout -b hotfix/xxx main
 # 修复、测试、提交
 git checkout main && git merge --no-ff hotfix/xxx
-git tag -a v0.3.32 -m "hotfix"
+git tag -a v0.3.33 -m "hotfix"
 git push origin main --follow-tags
 git checkout develop && git merge --no-ff hotfix/xxx && git push origin develop
 ```
 
-**版本号约定**：fork 版本号要大于已合并的上游版本号（例如上游 `v0.3.29` → fork 发 `v0.3.30`）；
+**版本号约定**：fork 版本号要大于已合并的上游版本号（例如上游 `v0.3.30` → fork 发 `v0.3.31`）；
 fork tag 只保留在 `origin`，不要抓取上游同名 tag。上游后续发布新版本时，合并后再在下一步发 fork 的版本号。
 
 ## 4. 自动构建 Docker（跨平台）
@@ -116,8 +122,8 @@ fork tag 只保留在 `origin`，不要抓取上游同名 tag。上游后续发�
 | 触发 | 镜像 Tag |
 |---|---|
 | push `develop` | `:develop`、`:sha-xxxxxxx` |
-| push `main` | `:main`、`:latest`、`:0.3.30`、`:v0.3.30`（若尚无该版本 tag）、`:sha-xxxxxxx` |
-| push tag `v*` | `:0.3.30`、`:v0.3.30`、`:latest`、`:sha-xxxxxxx` |
+| push `main` | `:main`、`:latest`、`:0.3.31`、`:v0.3.31`（若尚无该版本 tag）、`:sha-xxxxxxx` |
+| push tag `v*` | `:0.3.31`、`:v0.3.31`、`:latest`、`:sha-xxxxxxx` |
 | 手动 workflow_dispatch | 自定义 `image_tag`，可选同时更新 `latest` |
 
 - 架构：`linux/amd64` + `linux/arm64`（buildx + QEMU；构建阶段固定在 `$BUILDPLATFORM`，
@@ -164,7 +170,7 @@ git checkout develop && git merge --no-ff sync/upstream-YYYYMMDD && git push ori
 
 | 文件 | 处理策略 |
 |---|---|
-| `internal/**`、`cmd/**`、`resource/**`、`docs/*.md`（除本手册） | **以 `--theirs`（上游）为准**，fork 不在这些路径维护定制逻辑 |
+| `internal/**`、`cmd/**`、`resource/**`、`docs/*.md`（除本手册） | **以 `--theirs`（上游）为准**；例外：`internal/qr/qimei_profile.go`、`qimei_mint.go`、`appstore_attribute.go` 含 fork 风控加固（画像整机模板/属性帧同源），冲突时保留 fork 逻辑并合入上游新字段 |
 | `CHANGELOG.md` | 新建一个 fork 版本小节放最上面，汇总上游该版本更新 + fork 说明；保留下方历史条目 |
 | `VERSION` / `Dockerfile` / `internal/version/version.go` | 取上游版本后 +1 作为 fork 发版号（Dockerfile 保留顶部 fork 注释，两处 `ARG VERSION` 同步改） |
 | `.github/workflows/docker-publish.yml` | 保留 fork 版本（`develop` 触发、`latest` 只给 `main`） |
