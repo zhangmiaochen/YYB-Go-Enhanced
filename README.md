@@ -1,6 +1,6 @@
 # YYB-Go-Enhanced（Fork 维护版）
 
-[![Version](https://img.shields.io/badge/version-v0.3.30-c51a63?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.3.31-c51a63?style=flat-square)](CHANGELOG.md)
 [![Docker 构建](https://img.shields.io/github/actions/workflow/status/zhangmiaochen/YYB-Go-Enhanced/docker-publish.yml?branch=main&style=flat-square&logo=docker&label=docker)](https://github.com/zhangmiaochen/YYB-Go-Enhanced/actions/workflows/docker-publish.yml)
 [![Release 构建](https://img.shields.io/github/actions/workflow/status/zhangmiaochen/YYB-Go-Enhanced/release.yml?branch=main&style=flat-square&label=release)](https://github.com/zhangmiaochen/YYB-Go-Enhanced/actions/workflows/release.yml)
 [![Go 版本](https://img.shields.io/github/go-mod/go-version/zhangmiaochen/YYB-Go-Enhanced?style=flat-square&logo=go)](go.mod)
@@ -10,15 +10,15 @@
 保留原版的全部能力，并修复应用宝扫码回调 `HTTP 403`，同时持续合并上游新功能。
 
 - 镜像：`ghcr.io/zhangmiaochen/yyb-go-enhanced`（`linux/amd64` + `linux/arm64`）
-- 当前版本：`v0.3.30`（已合并上游 `v0.3.29`）
+- 当前版本：`v0.3.31`（已合并上游 `v0.3.30`，含应用宝设备画像风控加固）
 - 分支：`main`（稳定版 / 默认分支）、`develop`（集成分支）
 - 维护说明：[docs/fork-maintenance.md](docs/fork-maintenance.md)
 
 ## 本 fork 改了什么
 
-本 fork 的定位是**跟随上游 + 保留自己的发布与维护配置**，目前基于上游 `v0.3.29`：
+本 fork 的定位是**跟随上游 + 保留自己的发布与维护配置**，目前基于上游 `v0.3.30`：
 
-### 1. 已同步的上游能力（v0.3.23 – v0.3.29）
+### 1. 已同步的上游能力（v0.3.23 – v0.3.30）
 
 - **应用宝设备标识与订阅守护**：
   - 每个应用宝账号独立签发真实 PC 型 `qimei36`（snowflake `cpt=1`，类型段 `3000`），旧共享 / 派生 / 非 PC 值自动迁移；更新重扫时不再复用失效账号、跨渠道或刚触发过 403 的旧设备（v0.3.26 / v0.3.27）；
@@ -26,11 +26,20 @@
   - 应用宝 `pcyyb_oauth` 回调 403 问题由订阅长连接 + PC 型设备标识机制解决，真实网关 200/403 联调测试在 `internal/qr/appstore_live_test.go`；回调仅将明确的 HTTP 403 / `-107` 判为设备拒绝（v0.3.29）。
 - **公众号 H5 授权**：`/wx/h5code`、`/wxapp/getH5Code`、`/wx/oauth` 支持 A8Key 回退（`snsapi_userinfo` / `snsapi_base`）、`http://` 回调地址、复用账号代理与 Windows 微信 UA，新增 `POST /wxapp/OAuthAuthorize` 与 `GET/POST /wxapp/accounts`；新增 `YYB_H5_A8KEY_FALLBACK`、`YYB_H5_PREFER_NON_APPSTORE` 开关。
 - **账号状态与续期（v0.3.29）**：控制台分开显示「续期异常」与「协议异常」，熔断冷却后显示「待验证」；后台续期首次失败满 30 分钟后再次失败按通知设置提醒；多渠道 `fleet_warnings`、逐渠道 `protocol_health` / `renewal_health`；本机管理员 `-list-admin-users`。
-- **控制台与其他**：心跳周期进度条、运行参数页订阅心跳配置与在线订阅状态；按账号 ID 精确删除渠道、重扫更新静态代理；可选跨域配置 `YYB_CORS_ALLOW_ORIGINS`；合并青龙脚本 `幸运星.py`、`MCYP.js`。
+- **控制台与其他**：心跳周期进度条、运行参数页订阅心跳配置与在线订阅状态；按账号 ID 精确删除渠道、重扫更新静态代理（v0.3.30 补齐失效账号安全删除）；原生 keepalive 失败进入统一续期健康与提醒；可选跨域配置 `YYB_CORS_ALLOW_ORIGINS`；合并青龙脚本 `幸运星.py`、`MCYP.js`。
 
 > 历史说明：fork 的 `v0.3.23` 初版曾自带一套会话级 `appstore_subscribe.go` 修复 403；合并上游 `v0.3.23` 后订阅 / 会话层统一为上游双通道订阅守护实现，后续版本均直接跟随上游。
 
-### 2. Fork 自有配置
+### 2. Fork 风控加固（v0.3.31）
+
+- 应用宝设备画像改为**整机模板**成套生成（CPU/主板/BIOS/内存/磁盘/GPU/系统匹配），不再把独立随机池拼出不可能组合；
+- 订阅 `type=5` 心跳属性帧与 snowflake 注册画像共用同一份设备数据，CPU、内存、磁盘、系统、安装时间完全一致；
+- 网卡 MAC 使用真实 OUI、系统 UUID 与 SMBIOS UUID 同源、卷 GUID 使用标准格式，事件/启动时间线落在系统安装之后；
+- 主机名按 guid 随机生成，扩大组合熵；签发请求代理配置非法时直接报错，不静默直连；校验 snowflake 返回的 guid 回显。
+
+> 说明：应用宝设备 `YYB_APPSTORE_QIMEI36` 覆盖项多账号共用同一台真实设备容易被关联，建议仅单账号或自有真实设备使用；留空则由服务按 guid 自动签发独立 PC 型设备标识。
+
+### 3. Fork 自有配置
 
 - **独立 Docker 镜像**：`ghcr.io/zhangmiaochen/yyb-go-enhanced`（`linux/amd64` + `linux/arm64`），推送 `main` / `develop` / `v*` 自动构建；
 - **GitFlow**：`main` / `develop` / `feature/*` / `release/*` / `hotfix/*`；
@@ -87,8 +96,8 @@ docker compose up -d
 
 | 标签 | 说明 |
 | --- | --- |
-| `latest`、`main` | 当前 `main` 分支构建（当前为 `v0.3.30`） |
-| `0.3.30`、`v0.3.30` | 固定版本，推荐生产环境使用 |
+| `latest`、`main` | 当前 `main` 分支构建（当前为 `v0.3.31`） |
+| `0.3.31`、`v0.3.31` | 固定版本，推荐生产环境使用 |
 | `develop` | `develop` 分支最新构建，联调/尝鲜用 |
 | `sha-xxxxxxx` | 对应提交的构建，用于回滚定位 |
 
@@ -141,7 +150,7 @@ curl -X POST http://yyb-go:8000/wxapp/getCode \
 
 | 现象 | 处理 |
 | --- | --- |
-| 应用宝扫码仍提示 `应用宝授权回调失败（HTTP 403）` | 确认镜像版本 ≥ `0.3.30`（含上游 `v0.3.24`–`v0.3.29` 设备 qimei36 实签与失效设备防护，`latest` / `main`）；仍失败时提交 `docker logs yyb-go-enhanced --tail=100` 的脱敏日志 |
+| 应用宝扫码仍提示 `应用宝授权回调失败（HTTP 403）` | 确认镜像版本 ≥ `0.3.31`（含上游 `v0.3.24`–`v0.3.30` 设备 qimei36 实签、失效设备防护与 fork 画像风控加固，`latest` / `main`）；仍失败时提交 `docker logs yyb-go-enhanced --tail=100` 的脱敏日志 |
 | 登录后立刻跳回登录页 | 用 HTTP 访问却开启了 `YYB_COOKIE_SECURE=true`，改回 `false` 或配置 HTTPS |
 | SQLite 报 `permission denied` / `unable to open database file` | `data/db` 等挂载目录属主需为容器内 `yyb` 用户，见上方初始化命令 |
 | 更新镜像后页面还是旧版 | 不要整目录覆盖挂载 `resource/`，只挂载 `db`、`avatars`、`qr` 三个子目录 |
