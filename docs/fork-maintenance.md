@@ -3,7 +3,7 @@
 本仓库是 [525815266/YYB-Go-Enhanced](https://github.com/525815266/YYB-Go-Enhanced) 的 fork，
 定位是**持续同步上游新功能，同时维护自己的镜像构建、分支流程与文档**。
 
-- 当前版本：`v0.3.31`（= 上游 `v0.3.30` + fork 风控加固与配置）
+- 当前版本：`v0.3.32`（= 上游 `v0.3.30` + fork 风控加固与配置）
 - 上游自 `v0.3.23` 起包含应用宝 / 手游助手订阅长连接与心跳保活实现，`v0.3.24`–`v0.3.30`
   继续补齐应用宝设备 `qimei36` 实签、失效设备复用防护、订阅对账、续期异常提醒、失效账号删除等；fork 跟随上游。
 - fork 在 `internal/qr/qimei_profile.go`、`appstore_attribute.go`、`appstore_device.go` 做了应用宝设备画像风控加固
@@ -42,7 +42,8 @@ git fetch upstream --no-tags
 | `VERSION` / `internal/version/version.go` / Dockerfile `ARG VERSION` | fork 版本号 |
 | `internal/qr/qimei_profile.go` | 应用宝设备画像整机模板（CPU/主板/磁盘/系统一致性、OUI/UUID/时间线） |
 | `internal/qr/appstore_attribute.go` | 订阅 type=5 属性帧复用 `buildAppstoreQimeiProfileData(guid)`，与注册画像同源 |
-| `internal/qr/appstore_device.go` | 签发请求前校验代理配置（失败关闭不静默直连） |
+| `internal/qr/appstore_device.go` | 签发请求前校验代理配置（失败关闭不静默直连）；设备 guid 纯随机 32 hex |
+| `internal/qr/appstore_identity.go` | 真机同款 yybClient-id 复合 Cookie、稳定 UUIDv4 client id、不再派生非 PC 假 qimei |
 | `internal/qr/qimei_risk_test.go` | fork 风控加固回归测试 |
 
 除以上文件外，`internal/`、`cmd/`、`resource/`、`docs/` 其余内容都直接跟随上游，**尽量不要在
@@ -53,7 +54,7 @@ git fetch upstream --no-tags
 ```
 main      ──●──────────────●─────────  稳定版，每次合并/Tag 都自动构建多架构镜像
               \            /
-release/0.3.31 ●──●──────●           发布分支：版本号、CHANGELOG、fork 文档/配置
+release/0.3.32 ●──●──────●           发布分支：版本号、CHANGELOG、fork 文档/配置
                 \        /
 develop   ──●────●──●───●──────────    集成分支，新功能与上游同步先合到这里
               \  /
@@ -89,16 +90,16 @@ git push origin develop               # 触发 docker-publish，生成 :develop 
 ### 发版
 
 ```bash
-git checkout -b release/0.3.32 develop
+git checkout -b release/0.3.33 develop
 # 改 VERSION、Dockerfile 两处 ARG VERSION、internal/version/version.go、CHANGELOG.md
 # 同步更新 README 中的版本号与镜像标签
 go test ./...
-git commit -am "Release v0.3.32"
-git checkout main && git merge --no-ff release/0.3.32
-git tag -a v0.3.32 -m "v0.3.32"
+git commit -am "Release v0.3.33"
+git checkout main && git merge --no-ff release/0.3.33
+git tag -a v0.3.33 -m "v0.3.33"
 git push origin main --follow-tags    # 触发镜像 + 多平台二进制 + GitHub Release
-git checkout develop && git merge --no-ff release/0.3.32 && git push origin develop
-git branch -d release/0.3.32
+git checkout develop && git merge --no-ff release/0.3.33 && git push origin develop
+git branch -d release/0.3.33
 ```
 
 ### 紧急修复
@@ -107,12 +108,12 @@ git branch -d release/0.3.32
 git checkout -b hotfix/xxx main
 # 修复、测试、提交
 git checkout main && git merge --no-ff hotfix/xxx
-git tag -a v0.3.33 -m "hotfix"
+git tag -a v0.3.34 -m "hotfix"
 git push origin main --follow-tags
 git checkout develop && git merge --no-ff hotfix/xxx && git push origin develop
 ```
 
-**版本号约定**：fork 版本号要大于已合并的上游版本号（例如上游 `v0.3.30` → fork 发 `v0.3.31`）；
+**版本号约定**：fork 版本号要大于已合并的上游版本号（例如上游 `v0.3.30` → fork 发 `v0.3.31`/`v0.3.32`）；
 fork tag 只保留在 `origin`，不要抓取上游同名 tag。上游后续发布新版本时，合并后再在下一步发 fork 的版本号。
 
 ## 4. 自动构建 Docker（跨平台）
@@ -122,8 +123,8 @@ fork tag 只保留在 `origin`，不要抓取上游同名 tag。上游后续发�
 | 触发 | 镜像 Tag |
 |---|---|
 | push `develop` | `:develop`、`:sha-xxxxxxx` |
-| push `main` | `:main`、`:latest`、`:0.3.31`、`:v0.3.31`（若尚无该版本 tag）、`:sha-xxxxxxx` |
-| push tag `v*` | `:0.3.31`、`:v0.3.31`、`:latest`、`:sha-xxxxxxx` |
+| push `main` | `:main`、`:latest`、`:0.3.32`、`:v0.3.32`（若尚无该版本 tag）、`:sha-xxxxxxx` |
+| push tag `v*` | `:0.3.32`、`:v0.3.32`、`:latest`、`:sha-xxxxxxx` |
 | 手动 workflow_dispatch | 自定义 `image_tag`，可选同时更新 `latest` |
 
 - 架构：`linux/amd64` + `linux/arm64`（buildx + QEMU；构建阶段固定在 `$BUILDPLATFORM`，

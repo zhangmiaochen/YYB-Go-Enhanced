@@ -2,6 +2,21 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
+## v0.3.32 - 2026-12-30（应用宝设备标识二次风控加固）
+
+- 画像硬件自洽性：
+  - GPU 与 CPU/平台绑定：无核显的 F/KF 及 AMD 非 APU 只配独立显卡；Intel UHD 770 仅配 13/14 代带核显 i7；AM5 核显更正为 Raphael `DEV_164E`，PCI 子系统厂商跟随主板厂商；
+  - 修正 CPU CPUID：`i5-14600KF`、`i5-13400` 从错误的 Model 198/186 改为 Raptor Lake Model 183 Stepping 1（`0xB0671`）；
+  - 浏览器版本池移除尚未发布的 159 版本，改为 131/138/144（Chrome）与 131/138（Edge）；
+  - 画像时间线参照点改为当前自然月月初，后续月份签发的新设备不会再停留在 2026-11 前。
+- 设备标识与 Cookie：
+  - 应用宝设备 `guid` 改为纯随机 32 位 hex（真机抓包 guid 非 UUIDv4），`yybClient-id` 改为由 guid 稳定派生的 UUIDv4；
+  - `pcyyb_oauth` 回调与订阅握手新增真机同款 `yybClient-id=<uuid>, guid=..., qimei36=..., appid=..., channel=10020, wx_sdk_version=..., androws_version=...` 复合 Cookie，同时保留独立 `guid`/`qimei36`（实网验证仅发复合值会被网关判 403 `-105`，两者并存返回 200）；
+- 兜底与错误处理：
+  - `EffectiveAppstoreQimei36` 不再回退到非 PC 型的 SHA1 派生假值：缺失/失效时返回空，回调明确报错、订阅对账跳过，等待重新扫码签发；
+  - `MintPCQimei36` 拒绝 snowflake 返回的旧共享黑名单值 `40c13e04...`，避免账号重签死循环；
+- 测试：新增 GPU 平台一致性、CPUID、guid 随机性、yybClient-id、浏览器版本池与旧共享 qimei 拒绝回归测试，并更新 Cookie/设备兜底相关用例。
+
 ## v0.3.31 - 2026-12-30（同步上游 v0.3.30 + 应用宝设备画像风控加固）
 
 - 同步上游 [525815266/YYB-Go-Enhanced](https://github.com/525815266/YYB-Go-Enhanced) `v0.3.30`（`95183fc..5dcd962`）：

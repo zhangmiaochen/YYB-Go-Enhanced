@@ -76,8 +76,8 @@ func TestAppstoreProfileSelfConsistency(t *testing.T) {
 		if !strings.HasPrefix(p.OS.Build, "10.0.") {
 			t.Fatalf("guid %s OS build %q", guid, p.OS.Build)
 		}
-		if p.BIOSUnix >= p.InstallUnix || p.InstallUnix > p.LastBootUnix || p.LastBootUnix > qimeiReferenceUnix {
-			t.Fatalf("guid %s timeline broken: bios=%d install=%d boot=%d ref=%d", guid, p.BIOSUnix, p.InstallUnix, p.LastBootUnix, qimeiReferenceUnix)
+		if p.BIOSUnix >= p.InstallUnix || p.InstallUnix > p.LastBootUnix || p.LastBootUnix > qimeiReferenceMonthStart() {
+			t.Fatalf("guid %s timeline broken: bios=%d install=%d boot=%d ref=%d", guid, p.BIOSUnix, p.InstallUnix, p.LastBootUnix, qimeiReferenceMonthStart())
 		}
 		if !riskMACRE.MatchString(p.FirstMAC) {
 			t.Fatalf("guid %s first MAC %q malformed", guid, p.FirstMAC)
@@ -124,8 +124,8 @@ func TestAppstoreProfileSelfConsistency(t *testing.T) {
 			if err != nil {
 				t.Fatalf("guid %s event time %q: %v", guid, parts[1], err)
 			}
-			if sec.Unix() < p.InstallUnix || sec.Unix() > qimeiReferenceUnix {
-				t.Fatalf("guid %s event %q outside [install=%d, ref=%d]", guid, ev, p.InstallUnix, qimeiReferenceUnix)
+			if sec.Unix() < p.InstallUnix || sec.Unix() > qimeiReferenceMonthStart() {
+				t.Fatalf("guid %s event %q outside [install=%d, ref=%d]", guid, ev, p.InstallUnix, qimeiReferenceMonthStart())
 			}
 		}
 		for _, ks := range p.KStamps {
@@ -134,8 +134,8 @@ func TestAppstoreProfileSelfConsistency(t *testing.T) {
 				t.Fatalf("guid %s k stamp %q malformed", guid, ks)
 			}
 			sec, err := strconv.ParseInt(parts[1], 10, 64)
-			if err != nil || sec < p.InstallUnix || sec > qimeiReferenceUnix {
-				t.Fatalf("guid %s k stamp %q outside [install=%d, ref=%d]", guid, ks, p.InstallUnix, qimeiReferenceUnix)
+			if err != nil || sec < p.InstallUnix || sec > qimeiReferenceMonthStart() {
+				t.Fatalf("guid %s k stamp %q outside [install=%d, ref=%d]", guid, ks, p.InstallUnix, qimeiReferenceMonthStart())
 			}
 		}
 	}
@@ -323,5 +323,131 @@ func TestQimeiProxyClientRejectsInvalidProxyAndNeverFallsBackDirect(t *testing.T
 	})
 	if err == nil || called {
 		t.Fatalf("invalid proxy must fail before minting (err=%v called=%v)", err, called)
+	}
+}
+
+func TestAppstoreProfileGPUMatchesPlatform(t *testing.T) {
+	intelIGPU, amdIGPU := 0, 0
+	for i := 1; i <= 600; i++ {
+		guid := riskGUID(i)
+		p := buildAppstoreQimeiProfileData(guid)
+		switch p.GPU.Name {
+		case "Intel(R) UHD Graphics 770":
+			intelIGPU++
+			if p.CPU.IGPU != "uhd770" || p.Board.Socket != "LGA1700" {
+				t.Fatalf("guid %s: UHD 770 on unsupported platform: gpu=%s cpu=%s socket=%s", guid, p.GPU.Name, p.CPU.Name, p.Board.Socket)
+			}
+			if !strings.Contains(p.GPU.PCI, "DEV_A780") {
+				t.Fatalf("guid %s: UHD 770 PCI = %q", guid, p.GPU.PCI)
+			}
+		case "AMD Radeon(TM) Graphics":
+			amdIGPU++
+			if p.CPU.IGPU != "radeon" || p.Board.Socket != "AM5" {
+				t.Fatalf("guid %s: Radeon iGPU on unsupported platform: cpu=%s socket=%s", guid, p.CPU.Name, p.Board.Socket)
+			}
+			if !strings.Contains(p.GPU.PCI, "DEV_164E") {
+				t.Fatalf("guid %s: Raphael iGPU PCI = %q", guid, p.GPU.PCI)
+			}
+		default:
+			found := false
+			for _, g := range qimeiDiscreteGPUPool {
+				if g.Name == p.GPU.Name {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("guid %s: unknown GPU %q", guid, p.GPU.Name)
+			}
+			continue
+		}
+		// 核显 PCI 子系统厂商应跟随主板厂商（SUBSYS_<dev><vendor> 后 4 位）。
+		idx := strings.Index(p.GPU.PCI, "SUBSYS_")
+		if idx < 0 || idx+len("SUBSYS_")+8 > len(p.GPU.PCI) {
+			t.Fatalf("guid %s: malformed integrated GPU PCI %q", guid, p.GPU.PCI)
+		}
+		gotVendor := p.GPU.PCI[idx+len("SUBSYS_")+4 : idx+len("SUBSYS_")+8]
+		if !strings.EqualFold(gotVendor, p.Board.SubsysVendor) {
+			t.Fatalf("guid %s: integrated GPU subsystem vendor %q != board vendor %q", guid, gotVendor, p.Board.SubsysVendor)
+		}
+	}
+	if intelIGPU == 0 || amdIGPU == 0 {
+		t.Fatalf("expected both Intel and AMD integrated GPU samples, got intel=%d amd=%d", intelIGPU, amdIGPU)
+	}
+}
+
+func TestAppstoreCPUTableCPUIDConsistency(t *testing.T) {
+	wants := map[string]struct{ model, feature string }{
+		"13th Gen Intel(R) Core(TM) i5-13400":   {"b701", "BFEBFBFF000B0671"},
+		"14th Gen Intel(R) Core(TM) i5-14600KF": {"b701", "BFEBFBFF000B0671"},
+		"13th Gen Intel(R) Core(TM) i5-13600KF": {"b701", "BFEBFBFF000B0671"},
+	}
+	seen := map[string]bool{}
+	for socket, cpus := range qimeiCPUsBySocket {
+		for _, c := range cpus {
+			if c.Model == "c602" || c.Model == "ba03" {
+				t.Fatalf("socket %s CPU %s still uses wrong CPUID model %s", socket, c.Name, c.Model)
+			}
+			if want, ok := wants[c.Name]; ok {
+				seen[c.Name] = true
+				if c.Model != want.model || c.Feature != want.feature || c.Family != "6" {
+					t.Fatalf("CPU %s = family=%s model=%s feature=%s, want %+v", c.Name, c.Family, c.Model, c.Feature, want)
+				}
+				if !strings.Contains(c.Brand, "Model 183 Stepping 1") {
+					t.Fatalf("CPU %s brand %q does not match model 183 stepping 1", c.Name, c.Brand)
+				}
+			}
+		}
+	}
+	for name := range wants {
+		if !seen[name] {
+			t.Fatalf("CPU %s missing from table", name)
+		}
+	}
+}
+
+func TestNewAppstoreGUIDHasNoUUIDv4Fingerprint(t *testing.T) {
+	seen := map[string]bool{}
+	nonV4 := 0
+	for i := 0; i < 64; i++ {
+		guid, err := newAppstoreGUID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hex32RE.MatchString(guid) || seen[guid] {
+			t.Fatalf("invalid or duplicate guid %q", guid)
+		}
+		seen[guid] = true
+		if guid[12] != '4' || strings.IndexByte("89ab", guid[16]) < 0 {
+			nonV4++
+		}
+	}
+	if nonV4 == 0 {
+		t.Fatal("all generated guids have UUIDv4 version/variant bits; real device guids are plain random hex")
+	}
+}
+
+func TestAppstoreClientIDStableUUIDv4(t *testing.T) {
+	a := appstoreClientID(riskGUID(1))
+	b := appstoreClientID(riskGUID(1))
+	c := appstoreClientID(riskGUID(2))
+	if a != b || a == c || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(a) {
+		t.Fatalf("client ids a=%q b=%q c=%q", a, b, c)
+	}
+}
+
+func TestAppstoreBrowserPoolsNotFutureVersions(t *testing.T) {
+	for _, v := range append(append([]string{}, qimeiChromePool...), qimeiEdgePool...) {
+		parts := strings.Split(v, ".")
+		if len(parts) != 4 {
+			t.Fatalf("malformed browser version %q", v)
+		}
+		var major int
+		if _, err := fmt.Sscanf(parts[0], "%d", &major); err != nil {
+			t.Fatalf("malformed browser version %q: %v", v, err)
+		}
+		if major > 144 {
+			t.Fatalf("browser version %q is newer than the captured CEF Chrome/144 era", v)
+		}
 	}
 }

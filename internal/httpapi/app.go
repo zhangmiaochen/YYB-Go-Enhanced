@@ -1734,6 +1734,10 @@ func (a *App) reconcileDeviceSubscriptions(ctx context.Context) {
 		qimei, _ := acc.Credentials["device_qimei36"].(string)
 		if product == "appstore" {
 			qimei = qr.EffectiveAppstoreQimei36(guid, qimei)
+			if qimei == "" {
+				// 缺少合法 PC 型 qimei36 时不拉起订阅，等下次扫码重新签发。
+				continue
+			}
 		}
 		proxyValue, fallbackDirect, perr := a.resolveWXAppProxy(ctx, acc.ID)
 		if perr != nil {

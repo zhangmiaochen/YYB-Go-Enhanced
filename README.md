@@ -1,6 +1,6 @@
 # YYB-Go-Enhanced（Fork 维护版）
 
-[![Version](https://img.shields.io/badge/version-v0.3.31-c51a63?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.3.32-c51a63?style=flat-square)](CHANGELOG.md)
 [![Docker 构建](https://img.shields.io/github/actions/workflow/status/zhangmiaochen/YYB-Go-Enhanced/docker-publish.yml?branch=main&style=flat-square&logo=docker&label=docker)](https://github.com/zhangmiaochen/YYB-Go-Enhanced/actions/workflows/docker-publish.yml)
 [![Release 构建](https://img.shields.io/github/actions/workflow/status/zhangmiaochen/YYB-Go-Enhanced/release.yml?branch=main&style=flat-square&label=release)](https://github.com/zhangmiaochen/YYB-Go-Enhanced/actions/workflows/release.yml)
 [![Go 版本](https://img.shields.io/github/go-mod/go-version/zhangmiaochen/YYB-Go-Enhanced?style=flat-square&logo=go)](go.mod)
@@ -10,7 +10,7 @@
 保留原版的全部能力，并修复应用宝扫码回调 `HTTP 403`，同时持续合并上游新功能。
 
 - 镜像：`ghcr.io/zhangmiaochen/yyb-go-enhanced`（`linux/amd64` + `linux/arm64`）
-- 当前版本：`v0.3.31`（已合并上游 `v0.3.30`，含应用宝设备画像风控加固）
+- 当前版本：`v0.3.32`（已合并上游 `v0.3.30`，含应用宝设备画像与设备标识风控加固）
 - 分支：`main`（稳定版 / 默认分支）、`develop`（集成分支）
 - 维护说明：[docs/fork-maintenance.md](docs/fork-maintenance.md)
 
@@ -30,12 +30,17 @@
 
 > 历史说明：fork 的 `v0.3.23` 初版曾自带一套会话级 `appstore_subscribe.go` 修复 403；合并上游 `v0.3.23` 后订阅 / 会话层统一为上游双通道订阅守护实现，后续版本均直接跟随上游。
 
-### 2. Fork 风控加固（v0.3.31）
+### 2. Fork 风控加固（v0.3.31 – v0.3.32）
 
 - 应用宝设备画像改为**整机模板**成套生成（CPU/主板/BIOS/内存/磁盘/GPU/系统匹配），不再把独立随机池拼出不可能组合；
 - 订阅 `type=5` 心跳属性帧与 snowflake 注册画像共用同一份设备数据，CPU、内存、磁盘、系统、安装时间完全一致；
 - 网卡 MAC 使用真实 OUI、系统 UUID 与 SMBIOS UUID 同源、卷 GUID 使用标准格式，事件/启动时间线落在系统安装之后；
 - 主机名按 guid 随机生成，扩大组合熵；签发请求代理配置非法时直接报错，不静默直连；校验 snowflake 返回的 guid 回显。
+- v0.3.32 进一步加固：
+  - GPU 与 CPU/平台绑定（无核显 CPU 只配独显，UHD 770/Raphael 核显只配对应平台，核显子系统厂商跟随主板）；修正 `i5-14600KF`/`i5-13400` CPUID；浏览器版本池去掉尚未发布的 159；画像时间线参照点改为当前自然月月初；
+  - 设备 guid 改为纯随机 32 hex（真机 guid 非 UUIDv4），`yybClient-id` 由 guid 稳定派生 UUIDv4；
+  - 回调与订阅握手增加真机同款 `yybClient-id` 复合 Cookie（含 guid/qimei36/appid/channel/版本等），同时保留独立 `guid`/`qimei36`；
+  - `EffectiveAppstoreQimei36` 不再兜底派生非 PC 型假值，缺失时回调明确报错、订阅对账跳过；签发拒绝旧共享黑名单值 `40c13e04...`。
 
 > 说明：应用宝设备 `YYB_APPSTORE_QIMEI36` 覆盖项多账号共用同一台真实设备容易被关联，建议仅单账号或自有真实设备使用；留空则由服务按 guid 自动签发独立 PC 型设备标识。
 
@@ -96,8 +101,8 @@ docker compose up -d
 
 | 标签 | 说明 |
 | --- | --- |
-| `latest`、`main` | 当前 `main` 分支构建（当前为 `v0.3.31`） |
-| `0.3.31`、`v0.3.31` | 固定版本，推荐生产环境使用 |
+| `latest`、`main` | 当前 `main` 分支构建（当前为 `v0.3.32`） |
+| `0.3.32`、`v0.3.32` | 固定版本，推荐生产环境使用 |
 | `develop` | `develop` 分支最新构建，联调/尝鲜用 |
 | `sha-xxxxxxx` | 对应提交的构建，用于回滚定位 |
 
@@ -150,7 +155,7 @@ curl -X POST http://yyb-go:8000/wxapp/getCode \
 
 | 现象 | 处理 |
 | --- | --- |
-| 应用宝扫码仍提示 `应用宝授权回调失败（HTTP 403）` | 确认镜像版本 ≥ `0.3.31`（含上游 `v0.3.24`–`v0.3.30` 设备 qimei36 实签、失效设备防护与 fork 画像风控加固，`latest` / `main`）；仍失败时提交 `docker logs yyb-go-enhanced --tail=100` 的脱敏日志 |
+| 应用宝扫码仍提示 `应用宝授权回调失败（HTTP 403）` | 确认镜像版本 ≥ `0.3.32`（含上游 `v0.3.24`–`v0.3.30` 设备 qimei36 实签、失效设备防护与 fork 画像/设备标识风控加固，`latest` / `main`）；仍失败时提交 `docker logs yyb-go-enhanced --tail=100` 的脱敏日志 |
 | 登录后立刻跳回登录页 | 用 HTTP 访问却开启了 `YYB_COOKIE_SECURE=true`，改回 `false` 或配置 HTTPS |
 | SQLite 报 `permission denied` / `unable to open database file` | `data/db` 等挂载目录属主需为容器内 `yyb` 用户，见上方初始化命令 |
 | 更新镜像后页面还是旧版 | 不要整目录覆盖挂载 `resource/`，只挂载 `db`、`avatars`、`qr` 三个子目录 |

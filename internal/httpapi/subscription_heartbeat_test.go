@@ -222,7 +222,7 @@ func TestReconcileDeviceSubscriptionsProtectsActiveSessionsAndPrunesOrphans(t *t
 	alive := "alive"
 	if _, err := app.db.UpsertAccount(ctx, "recon-alive", "buf", nil, nil, nil, nil, map[string]any{
 		"openid": "recon-alive", "accesstoken": "a", "refreshtoken": "r",
-		"device_guid": accountGUID,
+		"device_guid": accountGUID, "device_qimei36": "a1b2c3d4e5f6a1b2c3d4e5f630001b2c3d4e",
 	}, &alive); err != nil {
 		t.Fatal(err)
 	}
