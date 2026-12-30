@@ -205,7 +205,7 @@ const (
 
 // startMockSnowflakeServer 起一个本地 mock snowflake 服务端：
 // 用测试密钥对解出 l2key/l2iv，解密画像校验 guid 绑定，返回签发响应。
-func startMockSnowflakeServer(t *testing.T, guid string, failFirst int) (client *http.Client, profileSeen func() []byte) {
+func startMockSnowflakeServer(t *testing.T, guid string, failFirst int, qimeiOverride ...string) (client *http.Client, profileSeen func() []byte) {
 	t.Helper()
 
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -286,8 +286,12 @@ func startMockSnowflakeServer(t *testing.T, guid string, failFirst int) (client 
 		profile = append([]byte{}, plain...)
 
 		// 响应：field1=qimei36 (PC 3000 型), field2=guid 回显, field3=56 位 token
+		qimeiResp := mintedTestQimei36
+		if len(qimeiOverride) > 0 {
+			qimeiResp = qimeiOverride[0]
+		}
 		resp := []byte{}
-		resp = qimeiAppendFieldString(resp, 1, mintedTestQimei36)
+		resp = qimeiAppendFieldString(resp, 1, qimeiResp)
 		resp = qimeiAppendFieldString(resp, 2, guid)
 		resp = qimeiAppendFieldString(resp, 3, strings.Repeat("0f", 28))
 		enc, err := qimeiAESEnc(resp, l2key, l2iv)
@@ -365,7 +369,9 @@ func TestLiveMintPCQimei36AgainstSnowflake(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	guid := "3fe3a92a0f5c32debd8dc2f8df1c2192"
+	// 不能再用 3fe3a92a...：snowflake 对该历史测试 guid 固定返回已被拉黑的
+	// 旧共享 qimei36（40c13e04...），现在会被 mintPCQimei36Once 直接拒绝。
+	guid := "6d1f4b7a9c2e8053a4f6b8d0c2e4f680"
 	minted, err := MintPCQimei36(ctx, guid, nil)
 	if err != nil {
 		t.Fatalf("live mint: %v", err)
@@ -381,5 +387,16 @@ func TestLiveMintPCQimei36AgainstSnowflake(t *testing.T) {
 	}
 	if again.Qimei36 != minted.Qimei36 {
 		t.Fatalf("重签返回不同 qimei36: %s vs %s", again.Qimei36, minted.Qimei36)
+	}
+}
+
+// TestMintPCQimei36RejectsLegacyShared 验证 snowflake 返回已风控的黑名单值时直接失败，
+// 避免账号反复重签仍拿回同一个失效 qimei36。
+func TestMintPCQimei36RejectsLegacyShared(t *testing.T) {
+	client, _ := startMockSnowflakeServer(t, mintedTestGUID, 0, legacySharedQimei36)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := MintPCQimei36(ctx, mintedTestGUID, client); err == nil || !strings.Contains(err.Error(), "旧共享") {
+		t.Fatalf("MintPCQimei36() error = %v, want legacy-shared rejection", err)
 	}
 }

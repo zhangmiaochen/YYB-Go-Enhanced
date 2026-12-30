@@ -169,6 +169,8 @@ type qimeiCPUModel struct {
 	Socket  string
 	Cores   int
 	Threads int
+	// IGPU 标注该 CPU 是否自带核显以及对应型号（uhd770/radeon），空表示无核显。
+	IGPU string
 }
 
 type qimeiDiskModel struct {
@@ -184,79 +186,42 @@ type qimeiGPUModel struct {
 	PCI    string
 }
 
-type qimeiBoardTemplate struct {
-	Manufacturer string
-	BoardVendor  string
-	BoardProduct string
-	Socket       string
-	BIOSVendor   string
-	BIOSVersion  string
-	BIOSYear     int
-	BIOSMonth    time.Month
-	BIOSDay      int
-}
-
 type qimeiOSModel struct {
 	Name  string
 	Build string
 	Win11 bool
 }
 
-type qimeiAdapterTemplate struct {
-	Name string
-	Type int
-	OUIs []string
-}
-
-var qimeiBoards = []qimeiBoardTemplate{
-	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "PRIME B760M-A D4", "LGA1700", "American Megatrends Inc.", "1836", 2025, time.April, 16},
-	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "PRO B760M-P DDR4", "LGA1700", "American Megatrends Inc.", "1.30", 2025, time.August, 12},
-	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "Z790 AORUS ELITE AX", "LGA1700", "American Megatrends Inc.", "F12", 2025, time.June, 3},
-	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "PRIME H610M-K D4", "LGA1700", "American Megatrends Inc.", "2801", 2024, time.May, 21},
-	{"ASRock", "ASRock", "B660M Pro RS", "LGA1700", "American Megatrends Inc.", "12.03", 2024, time.September, 18},
-	{"Colorful", "Colorful", "BATTLE-AX B760M-PLUS", "LGA1700", "American Megatrends Inc.", "5.17", 2025, time.March, 6},
-	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "TUF GAMING B550-PLUS", "AM4", "American Megatrends Inc.", "3404", 2024, time.November, 12},
-	{"ASRock", "ASRock", "B550M Steel Legend", "AM4", "American Megatrends Inc.", "P3.40", 2024, time.August, 8},
-	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "B450M-A PRO MAX", "AM4", "American Megatrends Inc.", "7C52v3D", 2023, time.October, 19},
-	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "X570 AORUS ELITE", "AM4", "American Megatrends Inc.", "F38", 2024, time.March, 22},
-	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "MAG B650 TOMAHAWK WIFI", "AM5", "American Megatrends Inc.", "7D75v1C", 2025, time.June, 10},
-	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "B650M DS3H", "AM5", "American Megatrends Inc.", "F22", 2025, time.September, 5},
-	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "ROG STRIX B650E-F GAMING WIFI", "AM5", "American Megatrends Inc.", "2613", 2025, time.December, 2},
-	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "B560M PRO-VDH WIFI", "LGA1200", "American Megatrends Inc.", "7D18vA9", 2023, time.May, 16},
-	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "PRIME B365M-A", "LGA1151", "American Megatrends Inc.", "2208", 2022, time.November, 25},
-	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "B365M DS3H", "LGA1151", "American Megatrends Inc.", "F10", 2023, time.February, 14},
-}
-
 var qimeiCPUsBySocket = map[string][]qimeiCPUModel{
 	"LGA1700": {
-		{"Intel64 Family 6 Model 151 Stepping 5, GenuineIntel", "12th Gen Intel(R) Core(TM) i5-12400F", "6", "9705", "BFEBFBFF00090675", "Intel", "LGA1700", 6, 12},
-		{"Intel64 Family 6 Model 186 Stepping 3, GenuineIntel", "13th Gen Intel(R) Core(TM) i5-13400", "6", "ba03", "BFEBFBFF000B06A3", "Intel", "LGA1700", 10, 16},
-		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "13th Gen Intel(R) Core(TM) i7-13700K", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 16, 24},
-		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "13th Gen Intel(R) Core(TM) i5-13600KF", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 14, 20},
-		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "14th Gen Intel(R) Core(TM) i7-14700K", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 20, 28},
-		{"Intel64 Family 6 Model 198 Stepping 2, GenuineIntel", "14th Gen Intel(R) Core(TM) i5-14600KF", "6", "c602", "BFEBFBFF000C0672", "Intel", "LGA1700", 14, 20},
-		{"Intel64 Family 6 Model 151 Stepping 5, GenuineIntel", "12th Gen Intel(R) Core(TM) i3-12100F", "6", "9705", "BFEBFBFF00090675", "Intel", "LGA1700", 4, 8},
+		{"Intel64 Family 6 Model 151 Stepping 5, GenuineIntel", "12th Gen Intel(R) Core(TM) i5-12400F", "6", "9705", "BFEBFBFF00090675", "Intel", "LGA1700", 6, 12, ""},
+		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "13th Gen Intel(R) Core(TM) i5-13400", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 10, 16, ""},
+		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "13th Gen Intel(R) Core(TM) i7-13700K", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 16, 24, "uhd770"},
+		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "13th Gen Intel(R) Core(TM) i5-13600KF", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 14, 20, ""},
+		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "14th Gen Intel(R) Core(TM) i7-14700K", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 20, 28, "uhd770"},
+		{"Intel64 Family 6 Model 183 Stepping 1, GenuineIntel", "14th Gen Intel(R) Core(TM) i5-14600KF", "6", "b701", "BFEBFBFF000B0671", "Intel", "LGA1700", 14, 20, ""},
+		{"Intel64 Family 6 Model 151 Stepping 5, GenuineIntel", "12th Gen Intel(R) Core(TM) i3-12100F", "6", "9705", "BFEBFBFF00090675", "Intel", "LGA1700", 4, 8, ""},
 	},
 	"AM4": {
-		{"AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD", "AMD Ryzen 5 5600X 6-Core Processor", "25", "2102", "178BFBFF00A20F10", "AMD", "AM4", 6, 12},
-		{"AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD", "AMD Ryzen 5 5600 6-Core Processor", "25", "2102", "178BFBFF00A20F10", "AMD", "AM4", 6, 12},
-		{"AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD", "AMD Ryzen 7 5700X 8-Core Processor", "25", "5000", "178BFBFF00A20F10", "AMD", "AM4", 8, 16},
-		{"AMD64 Family 23 Model 113 Stepping 0, AuthenticAMD", "AMD Ryzen 5 3600 6-Core Processor", "23", "7100", "178BFBFF00870F10", "AMD", "AM4", 6, 12},
+		{"AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD", "AMD Ryzen 5 5600X 6-Core Processor", "25", "2102", "178BFBFF00A20F10", "AMD", "AM4", 6, 12, ""},
+		{"AMD64 Family 25 Model 33 Stepping 2, AuthenticAMD", "AMD Ryzen 5 5600 6-Core Processor", "25", "2102", "178BFBFF00A20F10", "AMD", "AM4", 6, 12, ""},
+		{"AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD", "AMD Ryzen 7 5700X 8-Core Processor", "25", "5000", "178BFBFF00A20F10", "AMD", "AM4", 8, 16, ""},
+		{"AMD64 Family 23 Model 113 Stepping 0, AuthenticAMD", "AMD Ryzen 5 3600 6-Core Processor", "23", "7100", "178BFBFF00870F10", "AMD", "AM4", 6, 12, ""},
 	},
 	"AM5": {
-		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 5 7600 6-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 6, 12},
-		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 5 7500F 6-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 6, 12},
-		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 7 7700X 8-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 8, 16},
-		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 7 7800X3D 8-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 8, 16},
+		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 5 7600 6-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 6, 12, "radeon"},
+		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 5 7500F 6-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 6, 12, ""},
+		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 7 7700X 8-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 8, 16, "radeon"},
+		{"AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD", "AMD Ryzen 7 7800X3D 8-Core Processor", "25", "6102", "178BFBFF00A60F12", "AMD", "AM5", 8, 16, "radeon"},
 	},
 	"LGA1200": {
-		{"Intel64 Family 6 Model 167 Stepping 1, GenuineIntel", "11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz", "6", "a701", "BFEBFBFF000A0671", "Intel", "LGA1200", 6, 12},
-		{"Intel64 Family 6 Model 165 Stepping 5, GenuineIntel", "Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz", "6", "a505", "BFEBFBFF000A0655", "Intel", "LGA1200", 6, 12},
-		{"Intel64 Family 6 Model 165 Stepping 3, GenuineIntel", "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz", "6", "a503", "BFEBFBFF000A0653", "Intel", "LGA1200", 8, 16},
+		{"Intel64 Family 6 Model 167 Stepping 1, GenuineIntel", "11th Gen Intel(R) Core(TM) i5-11400F", "6", "a701", "BFEBFBFF000A0671", "Intel", "LGA1200", 6, 12, ""},
+		{"Intel64 Family 6 Model 165 Stepping 5, GenuineIntel", "Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz", "6", "a505", "BFEBFBFF000A0655", "Intel", "LGA1200", 6, 12, ""},
+		{"Intel64 Family 6 Model 165 Stepping 3, GenuineIntel", "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz", "6", "a503", "BFEBFBFF000A0653", "Intel", "LGA1200", 8, 16, ""},
 	},
 	"LGA1151": {
-		{"Intel64 Family 6 Model 158 Stepping 10, GenuineIntel", "Intel(R) Core(TM) i7-9700 CPU @ 3.00GHz", "6", "9e0a", "BFEBFBFF000906EA", "Intel", "LGA1151", 8, 8},
-		{"Intel64 Family 6 Model 158 Stepping 10, GenuineIntel", "Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz", "6", "9e0a", "BFEBFBFF000906EA", "Intel", "LGA1151", 6, 6},
+		{"Intel64 Family 6 Model 158 Stepping 10, GenuineIntel", "Intel(R) Core(TM) i7-9700 CPU @ 3.00GHz", "6", "9e0a", "BFEBFBFF000906EA", "Intel", "LGA1151", 8, 8, ""},
+		{"Intel64 Family 6 Model 158 Stepping 10, GenuineIntel", "Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz", "6", "9e0a", "BFEBFBFF000906EA", "Intel", "LGA1151", 6, 6, ""},
 	},
 }
 
@@ -273,10 +238,15 @@ var qimeiDiskPool = []qimeiDiskModel{
 	{"WDC WD40EZAZ-00SF3B0", "80.00A80", "SATA", 4000787030016},
 }
 
-var qimeiGPUPool = []qimeiGPUModel{
-	{"Intel(R) UHD Graphics 770", "Intel", `PCI\VEN_8086&DEV_A780&SUBSYS_88821043&REV_04`},
+// 核显只与自带核显的 CPU 组合，且 PCI 子系统厂商按主板厂商派生。
+var qimeiIntegratedGPUs = map[string]qimeiGPUModel{
+	"uhd770": {"Intel(R) UHD Graphics 770", "Intel", `PCI\VEN_8086&DEV_A780&SUBSYS_88821043&REV_04`},
+	"radeon": {"AMD Radeon(TM) Graphics", "AMD", `PCI\VEN_1002&DEV_164E&SUBSYS_D0001002&REV_C1`},
+}
+
+// 独立显卡与 CPU/平台无关，无核显的 CPU 必须从这里选择。
+var qimeiDiscreteGPUPool = []qimeiGPUModel{
 	{"NVIDIA GeForce RTX 4060", "NVIDIA", `PCI\VEN_10DE&DEV_2882&SUBSYS_40601849&REV_A1`},
-	{"AMD Radeon(TM) Graphics", "AMD", `PCI\VEN_1002&DEV_1638&SUBSYS_16381002&REV_C6`},
 	{"NVIDIA GeForce GTX 1660 SUPER", "NVIDIA", `PCI\VEN_10DE&DEV_21C4&SUBSYS_37071458&REV_A1`},
 	{"NVIDIA GeForce RTX 3060", "NVIDIA", `PCI\VEN_10DE&DEV_2504&SUBSYS_39761462&REV_A1`},
 	{"NVIDIA GeForce GTX 1650", "NVIDIA", `PCI\VEN_10DE&DEV_1F82&SUBSYS_1F8210DE&REV_A1`},
@@ -293,6 +263,44 @@ var qimeiOSPool = []qimeiOSModel{
 	{"Windows 11 Home", "10.0.26100", true},
 }
 
+type qimeiBoardTemplate struct {
+	Manufacturer string
+	BoardVendor  string
+	BoardProduct string
+	Socket       string
+	BIOSVendor   string
+	BIOSVersion  string
+	BIOSYear     int
+	BIOSMonth    time.Month
+	BIOSDay      int
+	SubsysVendor string
+}
+
+var qimeiBoards = []qimeiBoardTemplate{
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "PRIME B760M-A D4", "LGA1700", "American Megatrends Inc.", "1836", 2025, time.April, 16, "1043"},
+	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "PRO B760M-P DDR4", "LGA1700", "American Megatrends Inc.", "1.30", 2025, time.August, 12, "1462"},
+	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "Z790 AORUS ELITE AX", "LGA1700", "American Megatrends Inc.", "F12", 2025, time.June, 3, "1458"},
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "PRIME H610M-K D4", "LGA1700", "American Megatrends Inc.", "2801", 2024, time.May, 21, "1043"},
+	{"ASRock", "ASRock", "B660M Pro RS", "LGA1700", "American Megatrends Inc.", "12.03", 2024, time.September, 18, "1849"},
+	{"Colorful", "Colorful", "BATTLE-AX B760M-PLUS", "LGA1700", "American Megatrends Inc.", "5.17", 2025, time.March, 6, "7377"},
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "TUF GAMING B550-PLUS", "AM4", "American Megatrends Inc.", "3404", 2024, time.November, 12, "1043"},
+	{"ASRock", "ASRock", "B550M Steel Legend", "AM4", "American Megatrends Inc.", "P3.40", 2024, time.August, 8, "1849"},
+	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "B450M-A PRO MAX", "AM4", "American Megatrends Inc.", "7C52v3D", 2023, time.October, 19, "1462"},
+	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "X570 AORUS ELITE", "AM4", "American Megatrends Inc.", "F38", 2024, time.March, 22, "1458"},
+	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "MAG B650 TOMAHAWK WIFI", "AM5", "American Megatrends Inc.", "7D75v1C", 2025, time.June, 10, "1462"},
+	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "B650M DS3H", "AM5", "American Megatrends Inc.", "F22", 2025, time.September, 5, "1458"},
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "ROG STRIX B650E-F GAMING WIFI", "AM5", "American Megatrends Inc.", "2613", 2025, time.December, 2, "1043"},
+	{"Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "B560M PRO-VDH WIFI", "LGA1200", "American Megatrends Inc.", "7D18vA9", 2023, time.May, 16, "1462"},
+	{"ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "PRIME B365M-A", "LGA1151", "American Megatrends Inc.", "2208", 2022, time.November, 25, "1043"},
+	{"Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd.", "B365M DS3H", "LGA1151", "American Megatrends Inc.", "F10", 2023, time.February, 14, "1458"},
+}
+
+type qimeiAdapterTemplate struct {
+	Name string
+	Type int
+	OUIs []string
+}
+
 var qimeiAdapterPool = []qimeiAdapterTemplate{
 	{"Intel(R) Ethernet Controller I226-V", 6, []string{"001B21", "3C970E", "7CD30A"}},
 	{"Realtek PCIe GbE Family Controller", 6, []string{"00E04C", "4CEDFB", "1C6F65"}},
@@ -302,8 +310,8 @@ var qimeiAdapterPool = []qimeiAdapterTemplate{
 }
 
 var qimeiResolutionPool = []string{"2560x1440", "1920x1080", "3840x2160", "2560x1080"}
-var qimeiChromePool = []string{"159.0.8154.59", "131.0.6778.86", "138.0.7204.97"}
-var qimeiEdgePool = []string{"159.0.4402.55", "131.0.2903.112", "138.0.3351.83"}
+var qimeiChromePool = []string{"131.0.6778.86", "138.0.7204.97", "144.0.7559.59"}
+var qimeiEdgePool = []string{"131.0.2903.112", "138.0.3351.83"}
 
 var qimeiSerialPlaceholders = []string{
 	"System Serial Number", "To be filled by O.E.M.", "Default string", "None",
@@ -311,9 +319,13 @@ var qimeiSerialPlaceholders = []string{
 
 var qimeiLANPrefixes = []string{"192.168.0.", "192.168.1.", "192.168.31.", "192.168.50.", "10.0.0."}
 
-// qimeiReferenceUnix 是画像时间线的固定参照点（2026-12-01 UTC），
-// 保证生成结果与运行机器的系统时间/时区无关。
-var qimeiReferenceUnix = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Unix()
+// qimeiReferenceMonthStart 返回当前自然月（UTC+8）月初的 Unix 时间戳，作为
+// 画像时间线的参照点。同一个月内生成结果确定，跨月自动前移，避免长时间
+// 运行的实例签发的新设备一直停留在旧日期。
+func qimeiReferenceMonthStart() int64 {
+	now := time.Now().In(qimeiCST)
+	return time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, qimeiCST).Unix()
+}
 
 var qimeiCST = time.FixedZone("CST", 8*3600)
 
@@ -392,6 +404,25 @@ func qimeiFormatCST(sec int64) string {
 	return time.Unix(sec, 0).In(qimeiCST).Format("2006-01-02 15:04:05")
 }
 
+// qimeiGPUPCIWithBoardSubsystem 将 PCI 子系统厂商 ID（SUBSYS_ 后 8 位中的后 4 位）
+// 替换为当前主板厂商 ID，使核显子系统与主板厂商一致。
+func qimeiGPUPCIWithBoardSubsystem(pci, subsysVendor string) string {
+	subsysVendor = strings.ToUpper(strings.TrimSpace(subsysVendor))
+	if len(subsysVendor) != 4 {
+		return pci
+	}
+	const marker = "SUBSYS_"
+	idx := strings.Index(pci, marker)
+	if idx < 0 {
+		return pci
+	}
+	start := idx + len(marker)
+	if start+8 > len(pci) {
+		return pci
+	}
+	return pci[:start+4] + subsysVendor + pci[start+8:]
+}
+
 // buildAppstoreQimeiProfileData 按 guid 确定性生成一套完整且自洽的 PC 设备画像。
 // 注册 protobuf 与订阅 type=5 属性帧共用这份数据，避免出现两套硬件。
 func buildAppstoreQimeiProfileData(guid string) qimeiDeviceProfile {
@@ -401,7 +432,15 @@ func buildAppstoreQimeiProfileData(guid string) qimeiDeviceProfile {
 	board := qimeiPick(rng, qimeiBoards)
 	cpu := qimeiPick(rng, qimeiCPUsBySocket[board.Socket])
 	disk := qimeiPick(rng, qimeiDiskPool)
-	gpu := qimeiPick(rng, qimeiGPUPool)
+	// GPU 与 CPU/平台绑定：无核显 CPU（F/KF 及 AMD 非 APU）只能配独立显卡；
+	// 有核显的 CPU 在核显与独立显卡之间随机，核显的 PCI 子系统厂商跟随主板。
+	var gpu qimeiGPUModel
+	if cpu.IGPU != "" && rng.Intn(2) == 0 {
+		gpu = qimeiIntegratedGPUs[cpu.IGPU]
+		gpu.PCI = qimeiGPUPCIWithBoardSubsystem(gpu.PCI, board.SubsysVendor)
+	} else {
+		gpu = qimeiPick(rng, qimeiDiscreteGPUPool)
+	}
 
 	// 系统版本与平台年代匹配：老平台（LGA1151 / LGA1200）只配 Windows 10。
 	osChoices := make([]qimeiOSModel, 0, len(qimeiOSPool))
@@ -447,10 +486,11 @@ func buildAppstoreQimeiProfileData(guid string) qimeiDeviceProfile {
 	}
 
 	// 时间线：BIOS 发布日期 → 系统安装 → 事件日志/k 时间戳/最近启动，全部保持在
-	// 固定参照时间之前且先后顺序合理。
+	// 参照时间（当前自然月月初）之前且先后顺序合理。
+	refUnix := qimeiReferenceMonthStart()
 	biosUnix := time.Date(board.BIOSYear, board.BIOSMonth, board.BIOSDay, 0, 0, 0, 0, time.UTC).Unix()
 	installUnix := biosUnix + 24*3600 + int64(rng.Intn(240*24*3600))
-	maxInstall := qimeiReferenceUnix - 5*86400
+	maxInstall := refUnix - 5*86400
 	if installUnix > maxInstall {
 		installUnix = maxInstall
 	}
@@ -458,8 +498,8 @@ func buildAppstoreQimeiProfileData(guid string) qimeiDeviceProfile {
 		installUnix = biosUnix + 24*3600
 	}
 	lastBootUnix := installUnix + 3600 + int64(rng.Intn(30*24*3600))
-	if lastBootUnix > qimeiReferenceUnix-3600 {
-		lastBootUnix = qimeiReferenceUnix - 3600
+	if lastBootUnix > refUnix-3600 {
+		lastBootUnix = refUnix - 3600
 	}
 
 	eventIDs := []int{43, 19, 7024, 7040, 6005, 6006, 1074}
@@ -467,16 +507,16 @@ func buildAppstoreQimeiProfileData(guid string) qimeiDeviceProfile {
 	for i := 0; i < 4+rng.Intn(3); i++ {
 		id := eventIDs[rng.Intn(len(eventIDs))]
 		sec := installUnix + 3600 + int64(rng.Intn(150*24*3600))
-		if sec > qimeiReferenceUnix-3600 {
-			sec = qimeiReferenceUnix - 3600
+		if sec > refUnix-3600 {
+			sec = refUnix - 3600
 		}
 		events = append(events, fmt.Sprintf("%d,%s", id, qimeiFormatCST(sec)))
 	}
 	var ks []string
 	for i := 1; i <= 6; i++ {
 		sec := installUnix + int64(rng.Intn(120*24*3600))
-		if sec > qimeiReferenceUnix-3600 {
-			sec = qimeiReferenceUnix - 3600
+		if sec > refUnix-3600 {
+			sec = refUnix - 3600
 		}
 		ks = append(ks, fmt.Sprintf("k%d:%d", i, sec))
 	}
@@ -709,6 +749,9 @@ func mintPCQimei36Once(ctx context.Context, guid string, client *http.Client) (*
 		return nil, err
 	}
 	q36 = strings.ToLower(q36)
+	if IsLegacySharedAppstoreQimei36(q36) {
+		return nil, fmt.Errorf("snowflake 返回已风控的旧共享 qimei36: %s", q36)
+	}
 	if !IsPCAppstoreQimei36(q36) {
 		return nil, fmt.Errorf("snowflake 返回非 PC 型 qimei36: %s", q36)
 	}

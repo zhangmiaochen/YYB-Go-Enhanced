@@ -1,6 +1,8 @@
 package qr
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -116,29 +118,73 @@ func DerivedAppstoreQimei36(guid string) string {
 
 // EffectiveAppstoreQimei36 计算账号当前应使用的 qimei36：
 //   - 配置了 YYB_APPSTORE_QIMEI36 时统一使用该真实设备值（guid 仍由调用方保持独立）；
-//   - 否则复用账号绑定的 qimei36（旧共享值/空值除外），再退回到按 guid 派生。
+//   - 否则复用账号绑定的 PC 型 qimei36（旧共享值/空值除外）；
+//   - 没有合法 qimei36 时返回空串：按 guid 派生的 SHA1 值不是 PC 型（3000 段），
+//     提交给网关只会 403，真实签发由调用方走 snowflake。
 func EffectiveAppstoreQimei36(guid, boundQimei string) string {
 	if p := currentAppstoreProfile(); p.Qimei36 != "" {
 		return p.Qimei36
 	}
 	q := normalizeAppstoreQimei36(boundQimei)
 	if q == "" || IsLegacySharedAppstoreQimei36(q) || !IsPCAppstoreQimei36(q) {
-		return derivedQimei36(guid)
+		return ""
 	}
 	return q
 }
 
-// appstoreDeviceCookies 返回应用宝设备身份 Cookie 集：
-// 始终包含账号独立 guid 与当前 qimei36；当 qimei36 命中 YYB_APPSTORE_* 真实设备配置时，
-// 追加该设备配套的灯塔 Cookie（_qimei_uuid42/_qimei_fingerprint/_qimei_h38/_qimei_q36）
-// 与 yybClient-id，用于 wss 握手与 pcyyb_oauth 回调。
+// appstoreClientID 按 guid 派生账号稳定、唯一的 UUIDv4 yybClient-id。
+// 真机抓包中 yybClient-id 是持久化 UUIDv4（2e9c9bcb-3b71-4499-ad05-26dacc98568a）；
+// 从 guid 确定性派生后，账号重扫/重登也能保持同一个 client id，无需额外存储。
+func appstoreClientID(guid string) string {
+	sum := sha256.Sum256([]byte("yyb:appstore-client-id:" + strings.ToLower(strings.TrimSpace(guid))))
+	var b [16]byte
+	copy(b[:], sum[:16])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// appstoreClientIDCookieValue 拼出真机 pcyyb_oauth 回调使用的 yybClient-id 复合值。
+// 本地真机抓包：
+//
+//	Cookie: yybClient-id=<uuid>, guid=<state>, qimei36=<36hex>, pkgname=, from_channel=,
+//	        appid=wxd44977328b36e647, login_from=platform_login, login_method=fast_login,
+//	        channel=10020, wx_sdk_version=5.10.7300.414, androws_version=5.10.8300.6980,
+//	        logintype=, openid=, refreshtoken=, nickname=, head_img_url=, scope=
+func appstoreClientIDCookieValue(guid, qimei, clientID string) string {
+	if strings.TrimSpace(clientID) == "" {
+		clientID = appstoreClientID(guid)
+	}
+	return clientID +
+		", guid=" + guid +
+		", qimei36=" + qimei +
+		", pkgname=, from_channel=, appid=" + AppID +
+		", login_from=platform_login, login_method=fast_login, channel=10020" +
+		", wx_sdk_version=5.10.7300.414, androws_version=5.10.8300.6980" +
+		", logintype=, openid=, refreshtoken=, nickname=, head_img_url=, scope="
+}
+
+// appstoreDeviceCookies 返回应用宝设备身份 Cookie 集，格式对齐真机：
+//   - 首条固定为 yybClient-id=<uuid>, guid=<guid>, qimei36=<qimei>, appid=..., ...
+//     的复合值（HTTP 解析后是一个名为 yybClient-id 的 Cookie，与真机抓包一致）；
+//   - 当 qimei36 命中 YYB_APPSTORE_* 真实设备配置时，其余字段复用该设备的
+//     ClientID，并追加配套灯塔 Cookie（_qimei_uuid42/_qimei_fingerprint/_qimei_h38/_qimei_q36）。
 func appstoreDeviceCookies(guid, qimei string) []appstoreDeviceCookie {
+	clientID := ""
+	p := currentAppstoreProfile()
+	profileMatched := p.Qimei36 != "" && strings.EqualFold(p.Qimei36, strings.TrimSpace(qimei))
+	if profileMatched {
+		clientID = p.ClientID
+	}
+	// 实网验证：pcyyb_oauth 网关仍必须能从独立 Cookie 中读到 guid/qimei36（仅发
+	// yybClient-id 复合值会被判 403 -105 登录风险），因此复合 Cookie 与独立
+	// guid/qimei36 同时携带，兼容真机结构与当前网关解析逻辑。
 	cookies := []appstoreDeviceCookie{
+		{Name: "yybClient-id", Value: appstoreClientIDCookieValue(guid, qimei, clientID)},
 		{Name: "guid", Value: guid},
 		{Name: "qimei36", Value: qimei},
 	}
-	p := currentAppstoreProfile()
-	if p.Qimei36 == "" || !strings.EqualFold(p.Qimei36, strings.TrimSpace(qimei)) {
+	if !profileMatched {
 		return cookies
 	}
 	if p.UUID42 != "" {
@@ -152,9 +198,6 @@ func appstoreDeviceCookies(guid, qimei string) []appstoreDeviceCookie {
 	}
 	if p.Q36 != "" {
 		cookies = append(cookies, appstoreDeviceCookie{Name: "_qimei_q36", Value: p.Q36})
-	}
-	if p.ClientID != "" {
-		cookies = append(cookies, appstoreDeviceCookie{Name: "yybClient-id", Value: p.ClientID})
 	}
 	return cookies
 }
