@@ -7,13 +7,11 @@ import (
 
 // 应用宝订阅通道属性帧使用的官方客户端版本与设备画像
 // （与 fushentaishi 上应用宝 5.10.8300.6980 / main 5.10.83.10 的 env_info 对齐）。
-const (
-	appstoreEnvInstallTime = 1797606535
-)
-
-// appstoreAttributePayload 构造应用宝订阅通道的设备属性上报帧。
+// 硬件字段与 snowflake 登记画像共用 buildAppstoreQimeiProfileData(guid)，
+// 同一账号的注册画像与周期心跳属性帧不会再出现两套互相矛盾的硬件信息。
 func appstoreAttributePayload(guid, qimei string, now time.Time) string {
 	_ = now
+	prof := buildAppstoreQimeiProfileData(guid)
 	payload := map[string]any{
 		"attr": map[string]any{
 			"env_info": map[string]any{
@@ -22,12 +20,12 @@ func appstoreAttributePayload(guid, qimei string, now time.Time) string {
 				"architecture":             "x64",
 				"architecture_machine":     "x64",
 				"client_type":              0,
-				"cpu_core_number":          28,
-				"cpu_model":                "Intel(R) Core(TM) i7-14700",
-				"cpu_vendor":               "Intel",
+				"cpu_core_number":          prof.CPU.Threads,
+				"cpu_model":                prof.CPU.Name,
+				"cpu_vendor":               prof.CPU.Vendor,
 				"directx_version":          "",
-				"graphics_model":           "",
-				"graphics_vendor":          "UNKNOWN",
+				"graphics_model":           prof.GPU.Name,
+				"graphics_vendor":          prof.GPU.Vendor,
 				"guid":                     guid,
 				"hyperv_env_state":         1,
 				"hyperv_fix_reboot_state":  -2,
@@ -40,16 +38,16 @@ func appstoreAttributePayload(guid, qimei string, now time.Time) string {
 				"login_openid":             "",
 				"login_type":               "",
 				"main_version":             "5.10.83.10",
-				"max_disk_size":            int64(307578544128),
+				"max_disk_size":            prof.Disk.Bytes,
 				"media_channel":            "2100100012",
 				"oem_type":                 0,
-				"physical_cpu_core_number": 20,
-				"physical_memory":          32,
+				"physical_cpu_core_number": prof.CPU.Cores,
+				"physical_memory":          prof.MemoryGB,
 				"qimei":                    qimei,
 				"region":                   "CN",
-				"system_version":           "10.0.26300",
+				"system_version":           prof.OS.Build,
 				"vt_state":                 1,
-				"yyb_install_time":         appstoreEnvInstallTime,
+				"yyb_install_time":         prof.InstallUnix,
 				"yyb_open_time":            0,
 			},
 			"ext_info":            map[string]any{"cmd_attr": `{"window_status":"1"}`},
