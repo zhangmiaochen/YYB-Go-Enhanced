@@ -6,7 +6,7 @@
 - 当前版本：`v0.3.31`（= 上游 `v0.3.30` + fork 风控加固与配置）
 - 上游自 `v0.3.23` 起包含应用宝 / 手游助手订阅长连接与心跳保活实现，`v0.3.24`–`v0.3.30`
   继续补齐应用宝设备 `qimei36` 实签、失效设备复用防护、订阅对账、续期异常提醒、失效账号删除等；fork 跟随上游。
-- fork 在 `internal/qr/qimei_profile.go`、`qimei_mint.go`、`appstore_attribute.go` 做了应用宝设备画像风控加固
+- fork 在 `internal/qr/qimei_profile.go`、`appstore_attribute.go`、`appstore_device.go` 做了应用宝设备画像风控加固
   （整机模板、属性帧与注册画像同源、OUI/UUID/时间线一致、代理失败关闭、guid 回显校验），合并上游时需保留这些改动。
 - fork `v0.3.23` 初版自带的 `internal/qr/appstore_subscribe.go` 会话级订阅实现已在 `v0.3.24`
   合并上游时移除，统一使用上游 `internal/qr/appstore_subscription.go` 的双通道订阅守护实现。
@@ -42,7 +42,7 @@ git fetch upstream --no-tags
 | `VERSION` / `internal/version/version.go` / Dockerfile `ARG VERSION` | fork 版本号 |
 | `internal/qr/qimei_profile.go` | 应用宝设备画像整机模板（CPU/主板/磁盘/系统一致性、OUI/UUID/时间线） |
 | `internal/qr/appstore_attribute.go` | 订阅 type=5 属性帧复用 `buildAppstoreQimeiProfileData(guid)`，与注册画像同源 |
-| `internal/qr/qimei_mint.go` | 签发请求代理失败关闭（不静默直连）、guid 回显校验 |
+| `internal/qr/appstore_device.go` | 签发请求前校验代理配置（失败关闭不静默直连） |
 | `internal/qr/qimei_risk_test.go` | fork 风控加固回归测试 |
 
 除以上文件外，`internal/`、`cmd/`、`resource/`、`docs/` 其余内容都直接跟随上游，**尽量不要在
@@ -170,7 +170,7 @@ git checkout develop && git merge --no-ff sync/upstream-YYYYMMDD && git push ori
 
 | 文件 | 处理策略 |
 |---|---|
-| `internal/**`、`cmd/**`、`resource/**`、`docs/*.md`（除本手册） | **以 `--theirs`（上游）为准**；例外：`internal/qr/qimei_profile.go`、`qimei_mint.go`、`appstore_attribute.go` 含 fork 风控加固（画像整机模板/属性帧同源），冲突时保留 fork 逻辑并合入上游新字段 |
+| `internal/**`、`cmd/**`、`resource/**`、`docs/*.md`（除本手册） | **以 `--theirs`（上游）为准**；例外：`internal/qr/qimei_profile.go`、`appstore_attribute.go`、`appstore_device.go` 含 fork 风控加固（画像整机模板/属性帧同源/代理失败关闭），冲突时保留 fork 逻辑并合入上游新字段 |
 | `CHANGELOG.md` | 新建一个 fork 版本小节放最上面，汇总上游该版本更新 + fork 说明；保留下方历史条目 |
 | `VERSION` / `Dockerfile` / `internal/version/version.go` | 取上游版本后 +1 作为 fork 发版号（Dockerfile 保留顶部 fork 注释，两处 `ARG VERSION` 同步改） |
 | `.github/workflows/docker-publish.yml` | 保留 fork 版本（`develop` 触发、`latest` 只给 `main`） |
